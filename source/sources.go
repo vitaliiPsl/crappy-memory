@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
 
@@ -54,46 +56,72 @@ func New(store Store, chunker Chunker, options ...Option) *Sources {
 	return s
 }
 
-func (s *Sources) Put(ctx context.Context, id, scope, content string) (Document, error) {
-	if strings.TrimSpace(id) == "" || strings.TrimSpace(scope) == "" {
-		return Document{}, errors.New("source document ID and scope are required")
-	}
-
-	s.writes.Lock()
-	defer s.writes.Unlock()
-
-	existing, err := s.store.Get(ctx, id)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return Document{}, err
-	}
-
-	found := err == nil
-	if found && existing.Scope == scope && existing.Content == content && existing.Chunker == s.chunker.ID() {
-		return existing, nil
-	}
-
-	passages, err := s.chunker.Chunk(content)
-	if err != nil {
-		return Document{}, fmt.Errorf("chunk source document %q: %w", id, err)
+func (s *Sources) Create(ctx context.Context, scope, content string, options ...DocumentOption) (Document, error) {
+	if strings.TrimSpace(scope) == "" || strings.TrimSpace(content) == "" {
+		return Document{}, errors.New("source document scope and content are required")
 	}
 
 	now := time.Now().UTC()
 
 	document := Document{
-		ID:        id,
+		ID:        uuid.Must(uuid.NewV7()).String(),
 		Scope:     scope,
 		Content:   content,
-		Chunker:   s.chunker.ID(),
 		CreatedAt: now,
 		UpdatedAt: now,
-	}
-	if found {
-		document.CreatedAt = existing.CreatedAt
+		Version:   1,
 	}
 
-	chunks := newChunks(document, passages)
+	if err := applyDocumentOptions(&document, options); err != nil {
+		return Document{}, err
+	}
 
-	replaced, err := s.store.Put(ctx, document, chunks)
+	chunks, err := s.chunk(document)
+	if err != nil {
+		return Document{}, err
+	}
+
+	s.writes.Lock()
+	defer s.writes.Unlock()
+
+	if err := s.store.Create(ctx, document, chunks); err != nil {
+		return Document{}, err
+	}
+
+	for _, chunk := range chunks {
+		s.upsert(ctx, chunk)
+	}
+
+	return document, nil
+}
+
+func (s *Sources) Update(ctx context.Context, id string, expectedVersion uint64, content string, options ...DocumentOption) (Document, error) {
+	if strings.TrimSpace(content) == "" {
+		return Document{}, errors.New("source document content is required")
+	}
+
+	s.writes.Lock()
+	defer s.writes.Unlock()
+
+	document, err := s.store.Get(ctx, id)
+	if err != nil {
+		return Document{}, err
+	}
+
+	if err := applyDocumentOptions(&document, options); err != nil {
+		return Document{}, err
+	}
+
+	document.Content = content
+	document.UpdatedAt = time.Now().UTC()
+	document.Version = expectedVersion + 1
+
+	chunks, err := s.chunk(document)
+	if err != nil {
+		return Document{}, err
+	}
+
+	replaced, err := s.store.Update(ctx, document, chunks, expectedVersion)
 	if err != nil {
 		return Document{}, err
 	}
@@ -103,11 +131,11 @@ func (s *Sources) Put(ctx context.Context, id, scope, content string) (Document,
 	return document, nil
 }
 
-func (s *Sources) Delete(ctx context.Context, id string) error {
+func (s *Sources) Delete(ctx context.Context, id string, expectedVersion uint64) error {
 	s.writes.Lock()
 	defer s.writes.Unlock()
 
-	removed, err := s.store.Delete(ctx, id)
+	removed, err := s.store.Delete(ctx, id, expectedVersion)
 	if err != nil {
 		return err
 	}
@@ -182,6 +210,15 @@ func (s *Sources) load(ctx context.Context, candidates []retrieval.Candidate) (m
 	}
 
 	return chunks, nil
+}
+
+func (s *Sources) chunk(document Document) ([]Chunk, error) {
+	passages, err := s.chunker.Chunk(document.Content)
+	if err != nil {
+		return nil, fmt.Errorf("chunk source document %q: %w", document.ID, err)
+	}
+
+	return newChunks(document, passages), nil
 }
 
 func (s *Sources) reindex(ctx context.Context, chunks []Chunk, replaced []string) {

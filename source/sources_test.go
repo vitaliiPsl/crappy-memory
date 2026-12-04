@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +17,7 @@ import (
 	"github.com/vitaliipsl/crappy-memory/source"
 )
 
-func TestSourcesPutStoresAndIndexesChunks(t *testing.T) {
+func TestSourcesCreateStoresAndIndexesChunks(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -24,32 +25,32 @@ func TestSourcesPutStoresAndIndexesChunks(t *testing.T) {
 	index := newRecordingIndex()
 	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
 
-	document, err := sources.Put(ctx, "notes", "project", "alpha\n\nbeta")
+	document, err := sources.Create(ctx, "project", "alpha\n\nbeta", source.WithMetadata("path", "notes.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if document.ID != "notes" || document.Scope != "project" || document.Content != "alpha\n\nbeta" {
+	if document.ID == "" || document.Scope != "project" || document.Content != "alpha\n\nbeta" || string(document.Metadata["path"]) != `"notes.md"` {
 		t.Fatalf("document = %+v", document)
 	}
 
-	if document.Chunker != "paragraphs/v1" || document.CreatedAt.Location() != time.UTC || document.UpdatedAt != document.CreatedAt {
+	if document.Version != 1 || document.CreatedAt.Location() != time.UTC || document.UpdatedAt != document.CreatedAt {
 		t.Fatalf("document bookkeeping = %+v", document)
 	}
 
-	stored, err := sources.Get(ctx, "notes")
-	if err != nil || stored != document {
+	stored, err := sources.Get(ctx, document.ID)
+	if err != nil || !reflect.DeepEqual(stored, document) {
 		t.Fatalf("Get() = %+v, %v", stored, err)
 	}
 
-	chunks := store.documentChunks("notes")
+	chunks := store.documentChunks(document.ID)
 	if len(chunks) != 2 {
 		t.Fatalf("stored chunks = %+v", chunks)
 	}
 
 	for position, content := range []string{"alpha", "beta"} {
 		chunk := chunks[position]
-		if chunk.ID == "" || chunk.DocumentID != "notes" || chunk.Scope != "project" || chunk.Position != position || chunk.Content != content || chunk.Location != fmt.Sprintf("part %d", position+1) {
+		if chunk.ID == "" || chunk.DocumentID != document.ID || chunk.Scope != "project" || chunk.Position != position || chunk.Content != content || chunk.Location != fmt.Sprintf("part %d", position+1) {
 			t.Fatalf("chunk %d = %+v", position, chunk)
 		}
 
@@ -60,30 +61,38 @@ func TestSourcesPutStoresAndIndexesChunks(t *testing.T) {
 	}
 }
 
-func TestSourcesPutOfUnchangedDocumentWritesNothing(t *testing.T) {
+func TestSourcesCreateRejectsInvalidDocumentsWithoutWriting(t *testing.T) {
 	t.Parallel()
 
-	ctx := t.Context()
+	failure := errors.New("unreadable")
 	store := newFakeStore()
 	index := newRecordingIndex()
 	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
 
-	first, err := sources.Put(ctx, "notes", "project", "alpha\n\nbeta")
-	if err != nil {
-		t.Fatal(err)
+	for _, test := range []struct {
+		scope, content string
+		options        []source.DocumentOption
+	}{
+		{scope: " ", content: "alpha"},
+		{scope: "project", content: "\n"},
+		{scope: "project", content: "alpha", options: []source.DocumentOption{source.WithMetadata("bad", func() {})}},
+	} {
+		if _, err := sources.Create(t.Context(), test.scope, test.content, test.options...); err == nil {
+			t.Fatalf("Create(%q, %q) error = nil", test.scope, test.content)
+		}
 	}
 
-	second, err := sources.Put(ctx, "notes", "project", "alpha\n\nbeta")
-	if err != nil {
-		t.Fatal(err)
+	broken := source.New(store, paragraphChunker{id: "broken", err: failure}, source.WithIndexer(index, failOnIndexError(t)))
+	if _, err := broken.Create(t.Context(), "project", "alpha"); !errors.Is(err, failure) {
+		t.Fatalf("Create(chunker failure) error = %v, want %v", err, failure)
 	}
 
-	if store.putCount() != 1 || len(index.upserted()) != 2 || second.UpdatedAt != first.UpdatedAt {
-		t.Fatalf("puts = %d, upserts = %v, second = %+v", store.putCount(), index.upserted(), second)
+	if store.writeCount() != 0 || len(index.upserted()) != 0 {
+		t.Fatalf("writes = %d, upserts = %v, want nothing written", store.writeCount(), index.upserted())
 	}
 }
 
-func TestSourcesPutReindexesOnlyChangedPassages(t *testing.T) {
+func TestSourcesUpdateReindexesOnlyChangedPassages(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -91,19 +100,23 @@ func TestSourcesPutReindexesOnlyChangedPassages(t *testing.T) {
 	index := newRecordingIndex()
 	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
 
-	original, err := sources.Put(ctx, "notes", "project", "alpha\n\nbeta")
+	original, err := sources.Create(ctx, "project", "alpha\n\nbeta", source.WithMetadata("path", "notes.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	before := chunkIDs(store.documentChunks("notes"))
+	before := chunkIDs(store.documentChunks(original.ID))
 
-	edited, err := sources.Put(ctx, "notes", "project", "alpha\n\ngamma\n\nbeta")
+	edited, err := sources.Update(ctx, original.ID, original.Version, "alpha\n\ngamma\n\nbeta")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	after := store.documentChunks("notes")
+	if edited.Version != 2 || edited.CreatedAt != original.CreatedAt || edited.UpdatedAt.Before(original.UpdatedAt) || !reflect.DeepEqual(edited.Metadata, original.Metadata) {
+		t.Fatalf("edited = %+v, original = %+v", edited, original)
+	}
+
+	after := store.documentChunks(original.ID)
 	if after[0].ID != before[0] || after[2].ID != before[1] || after[2].Position != 2 || after[2].Location != "part 3" {
 		t.Fatalf("chunks after inserting a passage = %+v, want unchanged passages to keep their IDs", after)
 	}
@@ -112,11 +125,7 @@ func TestSourcesPutReindexesOnlyChangedPassages(t *testing.T) {
 		t.Fatalf("upserts = %v, removes = %v, want only the inserted passage indexed", upserts, index.removed())
 	}
 
-	if edited.CreatedAt != original.CreatedAt || edited.UpdatedAt.Before(original.UpdatedAt) {
-		t.Fatalf("edited timestamps = %+v, original = %+v", edited, original)
-	}
-
-	if _, err := sources.Put(ctx, "notes", "project", "alpha"); err != nil {
+	if _, err := sources.Update(ctx, original.ID, edited.Version, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -125,63 +134,84 @@ func TestSourcesPutReindexesOnlyChangedPassages(t *testing.T) {
 	}
 }
 
-func TestSourcesChunkIDsDependOnDocumentScopeAndRepetition(t *testing.T) {
+func TestSourcesUpdateRejectsStaleVersionsWithoutIndexing(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	index := newRecordingIndex()
+	sources := newSources(newFakeStore(), source.WithIndexer(index, failOnIndexError(t)))
+
+	document, err := sources.Create(ctx, "project", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sources.Update(ctx, document.ID, document.Version+1, "beta"); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("Update(stale version) error = %v, want ErrConflict", err)
+	}
+
+	if _, err := sources.Update(ctx, "missing", 1, "beta"); !errors.Is(err, source.ErrNotFound) {
+		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
+	}
+
+	if _, err := sources.Update(ctx, document.ID, document.Version, " "); err == nil {
+		t.Fatal("Update(blank content) error = nil")
+	}
+
+	if len(index.upserted()) != 1 || len(index.removed()) != 0 {
+		t.Fatalf("upserts = %v, removes = %v, want only the created passage indexed", index.upserted(), index.removed())
+	}
+}
+
+func TestSourcesUpdateRechunksWithTheCurrentChunker(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
 	store := newFakeStore()
 	index := newRecordingIndex()
-	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
 
-	for _, id := range []string{"first", "second"} {
-		if _, err := sources.Put(ctx, id, "project", "same\n\nsame"); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	first, second := chunkIDs(store.documentChunks("first")), chunkIDs(store.documentChunks("second"))
-	if first[0] == first[1] || slices.Contains(second, first[0]) || slices.Contains(second, first[1]) {
-		t.Fatalf("chunk IDs = %v and %v, want repeats and documents to differ", first, second)
-	}
-
-	if _, err := sources.Put(ctx, "first", "personal", "same\n\nsame"); err != nil {
+	document, err := newSources(store, source.WithIndexer(index, failOnIndexError(t))).Create(ctx, "project", "alpha\n\nbeta")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	moved := store.documentChunks("first")
-	if slices.Contains(first, moved[0].ID) || index.item(moved[0].ID).Scope != "personal" || slices.ContainsFunc(first, index.contains) {
-		t.Fatalf("chunks after a scope change = %+v, want new IDs indexed in the new scope", moved)
+	stale := chunkIDs(store.documentChunks(document.ID))
+
+	if _, err := source.New(store, wholeChunker{}, source.WithIndexer(index, failOnIndexError(t))).Update(ctx, document.ID, document.Version, document.Content); err != nil {
+		t.Fatal(err)
+	}
+
+	chunks := store.documentChunks(document.ID)
+	if len(chunks) != 1 || chunks[0].Content != "alpha\n\nbeta" || !index.contains(chunks[0].ID) || slices.ContainsFunc(stale, index.contains) {
+		t.Fatalf("rechunked chunks = %+v, indexed = %v", chunks, index.ids())
 	}
 }
 
-func TestSourcesPutRejectsInvalidDocumentsWithoutWriting(t *testing.T) {
+func TestSourcesChunkIDsDependOnDocumentAndRepetition(t *testing.T) {
 	t.Parallel()
 
-	failure := errors.New("unreadable")
+	ctx := t.Context()
 	store := newFakeStore()
-	index := newRecordingIndex()
-	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
+	sources := newSources(store)
 
-	for _, test := range []struct{ id, scope string }{
-		{id: " ", scope: "project"},
-		{id: "notes", scope: ""},
-	} {
-		if _, err := sources.Put(t.Context(), test.id, test.scope, "alpha"); err == nil {
-			t.Fatalf("Put(%+v) error = nil", test)
+	var ids [][]string
+
+	for range 2 {
+		document, err := sources.Create(ctx, "project", "same\n\nsame")
+		if err != nil {
+			t.Fatal(err)
 		}
+
+		ids = append(ids, chunkIDs(store.documentChunks(document.ID)))
 	}
 
-	broken := source.New(store, paragraphChunker{id: "broken", err: failure}, source.WithIndexer(index, failOnIndexError(t)))
-	if _, err := broken.Put(t.Context(), "notes", "project", "alpha"); !errors.Is(err, failure) {
-		t.Fatalf("Put(chunker failure) error = %v, want %v", err, failure)
-	}
-
-	if store.putCount() != 0 || len(index.upserted()) != 0 {
-		t.Fatalf("puts = %d, upserts = %v, want nothing written", store.putCount(), index.upserted())
+	first, second := ids[0], ids[1]
+	if first[0] == first[1] || slices.Contains(second, first[0]) || slices.Contains(second, first[1]) {
+		t.Fatalf("chunk IDs = %v and %v, want repeats and documents to differ", first, second)
 	}
 }
 
-func TestSourcesPutReportsIndexErrorsWithoutFailing(t *testing.T) {
+func TestSourcesCreateReportsIndexErrorsWithoutFailing(t *testing.T) {
 	t.Parallel()
 
 	failure := errors.New("index unavailable")
@@ -195,12 +225,13 @@ func TestSourcesPutReportsIndexErrorsWithoutFailing(t *testing.T) {
 		reported = append(reported, err)
 	}))
 
-	if _, err := sources.Put(t.Context(), "notes", "project", "alpha\n\nbeta"); err != nil {
+	document, err := sources.Create(t.Context(), "project", "alpha\n\nbeta")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(reported) != 2 || !errors.Is(reported[0], failure) || len(store.documentChunks("notes")) != 2 {
-		t.Fatalf("reported = %v, stored = %+v", reported, store.documentChunks("notes"))
+	if len(reported) != 2 || !errors.Is(reported[0], failure) || len(store.documentChunks(document.ID)) != 2 {
+		t.Fatalf("reported = %v, stored = %+v", reported, store.documentChunks(document.ID))
 	}
 }
 
@@ -211,17 +242,24 @@ func TestSourcesDeleteRemovesChunksFromIndexes(t *testing.T) {
 	index := newRecordingIndex()
 	sources := newSources(newFakeStore(), source.WithIndexer(index, failOnIndexError(t)))
 
-	for _, id := range []string{"deleted", "kept"} {
-		if _, err := sources.Put(ctx, id, "project", id+"\n\npassage"); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err := sources.Delete(ctx, "deleted"); err != nil {
+	deleted, err := sources.Create(ctx, "project", "deleted\n\npassage")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := sources.Get(ctx, "deleted"); !errors.Is(err, source.ErrNotFound) {
+	if _, err := sources.Create(ctx, "project", "kept\n\npassage"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sources.Delete(ctx, deleted.ID, deleted.Version+1); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("Delete(stale version) error = %v, want ErrConflict", err)
+	}
+
+	if err := sources.Delete(ctx, deleted.ID, deleted.Version); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sources.Get(ctx, deleted.ID); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("Get(deleted) error = %v, want ErrNotFound", err)
 	}
 
@@ -229,7 +267,7 @@ func TestSourcesDeleteRemovesChunksFromIndexes(t *testing.T) {
 		t.Fatalf("indexed = %v, removed = %v, want only the kept document indexed", index.ids(), index.removed())
 	}
 
-	if err := sources.Delete(ctx, "deleted"); !errors.Is(err, source.ErrNotFound) {
+	if err := sources.Delete(ctx, deleted.ID, deleted.Version); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("Delete(deleted) error = %v, want ErrNotFound", err)
 	}
 }
@@ -240,15 +278,20 @@ func TestSourcesListsDocuments(t *testing.T) {
 	ctx := t.Context()
 	sources := newSources(newFakeStore())
 
-	for _, id := range []string{"b", "a"} {
-		if _, err := sources.Put(ctx, id, "project", id); err != nil {
+	var created []string
+
+	for _, content := range []string{"first", "second"} {
+		document, err := sources.Create(ctx, "project", content)
+		if err != nil {
 			t.Fatal(err)
 		}
+
+		created = append(created, document.ID)
 	}
 
 	page, err := sources.List(ctx, source.Filter{})
-	if err != nil || len(page.Documents) != 2 || page.Documents[0].ID != "a" {
-		t.Fatalf("List() = %+v, %v", page, err)
+	if err != nil || len(page.Documents) != 2 || page.Documents[0].ID != created[0] {
+		t.Fatalf("List() = %+v, %v, want documents in creation order", page, err)
 	}
 }
 
@@ -273,13 +316,17 @@ func TestSourcesSearchResolvesCandidatesWithOneStoreRead(t *testing.T) {
 	})
 	sources := newSources(store, source.WithRetriever(retriever))
 
-	for id, scope := range map[string]string{"project-notes": "project", "personal-notes": "personal"} {
-		if _, err := sources.Put(ctx, id, scope, id); err != nil {
-			t.Fatal(err)
-		}
+	projectDocument, err := sources.Create(ctx, "project", "project notes")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	project, personal := store.documentChunks("project-notes")[0], store.documentChunks("personal-notes")[0]
+	personalDocument, err := sources.Create(ctx, "personal", "personal notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	project, personal := store.documentChunks(projectDocument.ID)[0], store.documentChunks(personalDocument.ID)[0]
 	candidates = []retrieval.Candidate{
 		{ID: project.ID, Version: 1, Score: 3},
 		{ID: "deleted", Version: 1, Score: 2},
@@ -339,31 +386,7 @@ func TestSourcesSearchPropagatesFailures(t *testing.T) {
 	}
 }
 
-func TestSourcesPutRechunksWhenTheChunkerChanged(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	store := newFakeStore()
-	index := newRecordingIndex()
-
-	if _, err := newSources(store, source.WithIndexer(index, failOnIndexError(t))).Put(ctx, "notes", "project", "alpha\n\nbeta"); err != nil {
-		t.Fatal(err)
-	}
-
-	stale := chunkIDs(store.documentChunks("notes"))
-
-	document, err := source.New(store, wholeChunker{}, source.WithIndexer(index, failOnIndexError(t))).Put(ctx, "notes", "project", "alpha\n\nbeta")
-	if err != nil || document.Chunker != "whole/v1" {
-		t.Fatalf("rechunked document = %+v, %v", document, err)
-	}
-
-	chunks := store.documentChunks("notes")
-	if len(chunks) != 1 || chunks[0].Content != "alpha\n\nbeta" || !index.contains(chunks[0].ID) || slices.ContainsFunc(stale, index.contains) {
-		t.Fatalf("rechunked chunks = %+v, indexed = %v", chunks, index.ids())
-	}
-}
-
-func TestSourcesSerializesWritesOfOneDocument(t *testing.T) {
+func TestSourcesSerializesIndexUpdatesOfOneDocument(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -371,19 +394,35 @@ func TestSourcesSerializesWritesOfOneDocument(t *testing.T) {
 	index := newRecordingIndex()
 	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
 
-	var writers sync.WaitGroup
-	for writer := range 20 {
-		writers.Go(func() {
-			content := fmt.Sprintf("shared\n\nwriter %d\n\nwriter %d again", writer, writer%3)
-			if _, err := sources.Put(ctx, "notes", "project", content); err != nil {
-				t.Error(err)
-			}
-		})
+	document, err := sources.Create(ctx, "project", "shared\n\nold")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	writers.Wait()
+	restored := make(chan error, 1)
 
-	if stored := chunkIDs(store.documentChunks("notes")); !sameIDs(index.ids(), stored) {
+	index.beforeFirstRemove(func() {
+		go func() {
+			_, err := sources.Update(ctx, document.ID, 2, "shared\n\nold")
+			restored <- err
+		}()
+
+		select {
+		case err := <-restored:
+			restored <- err
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
+
+	if _, err := sources.Update(ctx, document.ID, 1, "shared"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-restored; err != nil {
+		t.Fatal(err)
+	}
+
+	if stored := chunkIDs(store.documentChunks(document.ID)); !sameIDs(index.ids(), stored) {
 		t.Fatalf("indexed = %v, stored = %v, want the index to match the last write", index.ids(), stored)
 	}
 }
@@ -453,11 +492,12 @@ func (f retrieverFunc) Retrieve(ctx context.Context, query retrieval.Query) ([]r
 }
 
 type recordingIndex struct {
-	mu      sync.Mutex
-	items   map[string]retrieval.Item
-	upserts []string
-	removes []string
-	err     error
+	mu           sync.Mutex
+	items        map[string]retrieval.Item
+	upserts      []string
+	removes      []string
+	err          error
+	beforeRemove func()
 }
 
 func newRecordingIndex() *recordingIndex {
@@ -480,6 +520,15 @@ func (i *recordingIndex) Upsert(_ context.Context, item retrieval.Item) error {
 
 func (i *recordingIndex) Remove(_ context.Context, id string) error {
 	i.mu.Lock()
+	hook := i.beforeRemove
+	i.beforeRemove = nil
+	i.mu.Unlock()
+
+	if hook != nil {
+		hook()
+	}
+
+	i.mu.Lock()
 	defer i.mu.Unlock()
 
 	if i.err != nil {
@@ -490,6 +539,13 @@ func (i *recordingIndex) Remove(_ context.Context, id string) error {
 	i.removes = append(i.removes, id)
 
 	return nil
+}
+
+func (i *recordingIndex) beforeFirstRemove(hook func()) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	i.beforeRemove = hook
 }
 
 func (i *recordingIndex) fail(err error) {
@@ -540,7 +596,7 @@ type fakeStore struct {
 	mu         sync.Mutex
 	documents  map[string]source.Document
 	chunks     map[string][]source.Chunk
-	puts       int
+	writes     int
 	chunkReads int
 	chunksErr  error
 }
@@ -589,25 +645,44 @@ func (s *fakeStore) List(_ context.Context, filter source.Filter) (source.Page, 
 	return page, nil
 }
 
-func (s *fakeStore) Put(_ context.Context, document source.Document, chunks []source.Chunk) ([]string, error) {
+func (s *fakeStore) Create(_ context.Context, document source.Document, chunks []source.Chunk) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if _, found := s.documents[document.ID]; found {
+		return source.ErrAlreadyExists
+	}
+
+	s.writes++
+	s.documents[document.ID] = document
+	s.chunks[document.ID] = slices.Clone(chunks)
+
+	return nil
+}
+
+func (s *fakeStore) Update(_ context.Context, document source.Document, chunks []source.Chunk, expectedVersion uint64) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.checkVersion(document.ID, expectedVersion); err != nil {
+		return nil, err
+	}
+
 	replaced := chunkIDs(s.chunks[document.ID])
 
-	s.puts++
+	s.writes++
 	s.documents[document.ID] = document
 	s.chunks[document.ID] = slices.Clone(chunks)
 
 	return replaced, nil
 }
 
-func (s *fakeStore) Delete(_ context.Context, id string) ([]string, error) {
+func (s *fakeStore) Delete(_ context.Context, id string, expectedVersion uint64) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, found := s.documents[id]; !found {
-		return nil, source.ErrNotFound
+	if err := s.checkVersion(id, expectedVersion); err != nil {
+		return nil, err
 	}
 
 	removed := chunkIDs(s.chunks[id])
@@ -656,6 +731,19 @@ func (s *fakeStore) Chunks(_ context.Context, filter source.ChunkFilter) (source
 	return page, nil
 }
 
+func (s *fakeStore) checkVersion(id string, expectedVersion uint64) error {
+	document, found := s.documents[id]
+	if !found {
+		return source.ErrNotFound
+	}
+
+	if document.Version != expectedVersion {
+		return source.ErrConflict
+	}
+
+	return nil
+}
+
 func (s *fakeStore) documentChunks(id string) []source.Chunk {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -663,11 +751,11 @@ func (s *fakeStore) documentChunks(id string) []source.Chunk {
 	return slices.Clone(s.chunks[id])
 }
 
-func (s *fakeStore) putCount() int {
+func (s *fakeStore) writeCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.puts
+	return s.writes
 }
 
 func (s *fakeStore) chunkReadCount() int {

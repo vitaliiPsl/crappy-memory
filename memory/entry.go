@@ -44,14 +44,6 @@ func WithMetadata(key string, value any) EntryOption {
 	}
 }
 
-func WithoutMetadata(key string) EntryOption {
-	return func(entry *Entry) error {
-		delete(entry.Metadata, key)
-
-		return nil
-	}
-}
-
 func applyEntryOptions(entry *Entry, options []EntryOption) error {
 	for _, option := range options {
 		if err := option(entry); err != nil {

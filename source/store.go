@@ -8,13 +8,18 @@ import (
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
 
-var ErrNotFound = errors.New("source document not found")
+var (
+	ErrNotFound      = errors.New("source document not found")
+	ErrAlreadyExists = errors.New("source document already exists")
+	ErrConflict      = errors.New("source document version conflict")
+)
 
 type Store interface {
 	Get(ctx context.Context, id string) (Document, error)
 	List(ctx context.Context, filter Filter) (Page, error)
-	Put(ctx context.Context, document Document, chunks []Chunk) (replaced []string, err error)
-	Delete(ctx context.Context, id string) (removed []string, err error)
+	Create(ctx context.Context, document Document, chunks []Chunk) error
+	Update(ctx context.Context, document Document, chunks []Chunk, expectedVersion uint64) (replaced []string, err error)
+	Delete(ctx context.Context, id string, expectedVersion uint64) (removed []string, err error)
 	Chunks(ctx context.Context, filter ChunkFilter) (ChunkPage, error)
 }
 

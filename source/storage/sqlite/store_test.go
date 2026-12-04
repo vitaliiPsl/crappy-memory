@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"path/filepath"
@@ -25,19 +26,20 @@ func TestStorePersistsDocumentsWithTheirChunks(t *testing.T) {
 
 	createdAt := time.Date(2026, 1, 1, 12, 30, 1, 123456789, time.UTC)
 	document := source.Document{
-		ID:        "notes/setup.md",
+		ID:        "notes",
 		Scope:     "project",
 		Content:   "# Setup\n多言語",
-		Chunker:   "recursive/v1",
+		Metadata:  map[string]json.RawMessage{"path": json.RawMessage(`"notes/setup.md"`)},
 		CreatedAt: createdAt,
 		UpdatedAt: createdAt.Add(time.Hour),
+		Version:   1,
 	}
 	chunks := []source.Chunk{
-		{ID: "b", DocumentID: document.ID, Scope: document.Scope, Position: 0, Location: "Setup, line 2", Content: "多言語"},
+		{ID: "b", DocumentID: document.ID, Scope: document.Scope, Position: 0, Location: "line 2", Content: "多言語"},
 		{ID: "a", DocumentID: document.ID, Scope: document.Scope, Position: 1, Location: "line 3", Content: "second"},
 	}
 
-	if _, err := store.Put(ctx, document, chunks); err != nil {
+	if err := store.Create(ctx, document, chunks); err != nil {
 		t.Fatal(err)
 	}
 
@@ -54,30 +56,48 @@ func TestStorePersistsDocumentsWithTheirChunks(t *testing.T) {
 	}
 }
 
-func TestStorePutReplacesTheWholeChunkSet(t *testing.T) {
+func TestStoreCreateRejectsDuplicatesAndMissingIdentity(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
 	store := newStore(t, filepath.Join(t.TempDir(), "sources.db"))
 
-	document := source.Document{ID: "doc", Scope: "project", Content: "old"}
-	if _, err := store.Put(ctx, document, []source.Chunk{
+	if err := store.Create(ctx, newDocument("doc", 1, "first"), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Create(ctx, newDocument("doc", 1, "second"), nil); !errors.Is(err, source.ErrAlreadyExists) {
+		t.Fatalf("Create(duplicate) error = %v, want ErrAlreadyExists", err)
+	}
+
+	for _, document := range []source.Document{newDocument("", 1, "content"), newDocument("other", 0, "content")} {
+		if err := store.Create(ctx, document, nil); err == nil {
+			t.Fatalf("Create(%+v) error = nil", document)
+		}
+	}
+}
+
+func TestStoreUpdateReplacesTheWholeChunkSet(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newStore(t, filepath.Join(t.TempDir(), "sources.db"))
+
+	if err := store.Create(ctx, newDocument("doc", 1, "old"), []source.Chunk{
 		{ID: "kept", DocumentID: "doc", Scope: "project", Position: 0, Content: "kept"},
 		{ID: "dropped", DocumentID: "doc", Scope: "project", Position: 1, Content: "dropped"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	document.Content = "new"
-
 	replacement := []source.Chunk{
 		{ID: "added", DocumentID: "doc", Scope: "project", Position: 0, Content: "added"},
 		{ID: "kept", DocumentID: "doc", Scope: "project", Position: 1, Location: "moved", Content: "kept"},
 	}
 
-	replaced, err := store.Put(ctx, document, replacement)
+	replaced, err := store.Update(ctx, newDocument("doc", 2, "new"), replacement, 1)
 	if err != nil || !slices.Equal(replaced, []string{"dropped", "kept"}) {
-		t.Fatalf("Put() = %v, %v, want the previous chunk IDs", replaced, err)
+		t.Fatalf("Update() = %v, %v, want the previous chunk IDs", replaced, err)
 	}
 
 	page, err := store.Chunks(ctx, source.ChunkFilter{})
@@ -86,35 +106,47 @@ func TestStorePutReplacesTheWholeChunkSet(t *testing.T) {
 	}
 
 	got, err := store.Get(ctx, "doc")
-	if err != nil || got.Content != "new" {
-		t.Fatalf("Get() = %+v, %v, want replaced content", got, err)
+	if err != nil || got.Content != "new" || got.Version != 2 {
+		t.Fatalf("Get() = %+v, %v, want the updated document", got, err)
 	}
 }
 
-func TestStorePutKeepsThePreviousVersionWhenAChunkFails(t *testing.T) {
+func TestStoreUpdateChecksVersions(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
 	store := newStore(t, filepath.Join(t.TempDir(), "sources.db"))
 
-	original := source.Document{ID: "doc", Scope: "project", Content: "old"}
-	if _, err := store.Put(ctx, original, []source.Chunk{{ID: "a", DocumentID: "doc", Scope: "project", Content: "old"}}); err != nil {
+	original := []source.Chunk{{ID: "a", DocumentID: "doc", Scope: "project", Content: "old"}}
+	if err := store.Create(ctx, newDocument("doc", 1, "old"), original); err != nil {
 		t.Fatal(err)
 	}
 
+	if _, err := store.Update(ctx, newDocument("doc", 3, "new"), nil, 2); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("Update(stale version) error = %v, want ErrConflict", err)
+	}
+
+	if _, err := store.Update(ctx, newDocument("missing", 2, "new"), nil, 1); !errors.Is(err, source.ErrNotFound) {
+		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
+	}
+
+	if _, err := store.Update(ctx, newDocument("doc", 1, "new"), nil, 1); err == nil {
+		t.Fatal("Update(non-increasing version) error = nil")
+	}
+
 	duplicate := source.Chunk{ID: "same", DocumentID: "doc", Scope: "project", Content: "new"}
-	if _, err := store.Put(ctx, source.Document{ID: "doc", Scope: "project", Content: "new"}, []source.Chunk{duplicate, duplicate}); err == nil {
-		t.Fatal("Put(duplicate chunk IDs) error = nil")
+	if _, err := store.Update(ctx, newDocument("doc", 2, "new"), []source.Chunk{duplicate, duplicate}, 1); err == nil {
+		t.Fatal("Update(duplicate chunk IDs) error = nil")
 	}
 
 	got, err := store.Get(ctx, "doc")
-	if err != nil || got.Content != "old" {
-		t.Fatalf("Get() after a failed put = %+v, %v, want the previous document", got, err)
+	if err != nil || got.Content != "old" || got.Version != 1 {
+		t.Fatalf("Get() after failed updates = %+v, %v, want the previous document", got, err)
 	}
 
 	page, err := store.Chunks(ctx, source.ChunkFilter{})
-	if err != nil || len(page.Chunks) != 1 || page.Chunks[0].ID != "a" {
-		t.Fatalf("Chunks() after a failed put = %+v, %v, want the previous chunks", page.Chunks, err)
+	if err != nil || !slices.Equal(page.Chunks, original) {
+		t.Fatalf("Chunks() after failed updates = %+v, %v, want the previous chunks", page.Chunks, err)
 	}
 }
 
@@ -125,14 +157,18 @@ func TestStoreDeletesDocumentsWithTheirChunks(t *testing.T) {
 	store := newStore(t, filepath.Join(t.TempDir(), "sources.db"))
 
 	for _, id := range []string{"deleted", "kept"} {
-		if _, err := store.Put(ctx, source.Document{ID: id, Scope: "project"}, []source.Chunk{
+		if err := store.Create(ctx, newDocument(id, 1, id), []source.Chunk{
 			{ID: id + "-chunk", DocumentID: id, Scope: "project", Content: id},
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	removed, err := store.Delete(ctx, "deleted")
+	if _, err := store.Delete(ctx, "deleted", 2); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("Delete(stale version) error = %v, want ErrConflict", err)
+	}
+
+	removed, err := store.Delete(ctx, "deleted", 1)
 	if err != nil || !slices.Equal(removed, []string{"deleted-chunk"}) {
 		t.Fatalf("Delete() = %v, %v, want the deleted chunk IDs", removed, err)
 	}
@@ -146,7 +182,7 @@ func TestStoreDeletesDocumentsWithTheirChunks(t *testing.T) {
 		t.Fatalf("Chunks() after delete = %+v, %v", page.Chunks, err)
 	}
 
-	if _, err := store.Delete(ctx, "deleted"); !errors.Is(err, source.ErrNotFound) {
+	if _, err := store.Delete(ctx, "deleted", 1); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("Delete(deleted) error = %v, want ErrNotFound", err)
 	}
 }
@@ -157,13 +193,11 @@ func TestStoreListsFilteredDocumentPages(t *testing.T) {
 	ctx := t.Context()
 	store := newStore(t, filepath.Join(t.TempDir(), "sources.db"))
 
-	for _, document := range []source.Document{
-		{ID: "c", Scope: "personal"},
-		{ID: "a", Scope: "project"},
-		{ID: "b", Scope: "personal"},
-		{ID: "x' OR 1=1 --", Scope: "scope' ?"},
-	} {
-		if _, err := store.Put(ctx, document, nil); err != nil {
+	for id, scope := range map[string]string{"c": "personal", "a": "project", "b": "personal", "x' OR 1=1 --": "scope' ?"} {
+		document := newDocument(id, 1, id)
+		document.Scope = scope
+
+		if err := store.Create(ctx, document, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -208,7 +242,7 @@ func TestStoreListsFilteredChunkPages(t *testing.T) {
 			chunks[position] = source.Chunk{ID: chunkID, DocumentID: id, Scope: "project", Position: position}
 		}
 
-		if _, err := store.Put(ctx, source.Document{ID: id, Scope: "project"}, chunks); err != nil {
+		if err := store.Create(ctx, newDocument(id, 1, id), chunks); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -252,6 +286,10 @@ func TestStoreRejectsNegativeLimits(t *testing.T) {
 	if _, err := store.Chunks(t.Context(), source.ChunkFilter{Limit: -1}); err == nil {
 		t.Fatal("Chunks(negative limit) error = nil")
 	}
+}
+
+func newDocument(id string, version uint64, content string) source.Document {
+	return source.Document{ID: id, Scope: "project", Content: content, Version: version}
 }
 
 func newStore(t *testing.T, path string) *sqlite.Store {

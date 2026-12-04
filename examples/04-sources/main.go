@@ -63,13 +63,14 @@ func run() error {
 		source.WithRetriever(keywords),
 	)
 
-	for _, document := range []struct{ id, content string }{
-		{"docs/setup.md", "# Setup\n\n## Install\n\nRun `make install` to build the binary.\n\n## Configure\n\nSet `PORT` before starting the server.\n"},
-		{"docs/release.md", "# Release\n\nPush a version tag to publish a release.\n"},
-	} {
-		if _, err := sources.Put(ctx, document.id, "project:website", document.content); err != nil {
-			return err
-		}
+	setup, err := sources.Create(ctx, "project:website", "# Setup\n\n## Install\n\nRun `make install` to build the binary.\n\n## Configure\n\nSet `PORT` before starting the server.\n")
+	if err != nil {
+		return err
+	}
+
+	release, err := sources.Create(ctx, "project:website", "# Release\n\nPush a version tag to publish a release.\n")
+	if err != nil {
+		return err
 	}
 
 	if err := search(ctx, sources, "how do I install it"); err != nil {
@@ -77,7 +78,7 @@ func run() error {
 	}
 
 	edited := "# Setup\n\n## Install\n\nRun `go install ./cmd/server` instead.\n\n## Configure\n\nSet `PORT` before starting the server.\n"
-	if _, err := sources.Put(ctx, "docs/setup.md", "project:website", edited); err != nil {
+	if _, err := sources.Update(ctx, setup.ID, setup.Version, edited); err != nil {
 		return err
 	}
 
@@ -85,7 +86,7 @@ func run() error {
 		return err
 	}
 
-	if err := sources.Delete(ctx, "docs/release.md"); err != nil {
+	if err := sources.Delete(ctx, release.ID, release.Version); err != nil {
 		return err
 	}
 
@@ -105,7 +106,7 @@ func search(ctx context.Context, sources *source.Sources, query string) error {
 	}
 
 	for _, result := range results {
-		fmt.Printf("  %s, %s: %s\n", result.Chunk.DocumentID, result.Chunk.Location, strings.ReplaceAll(result.Chunk.Content, "\n", " "))
+		fmt.Printf("  %s: %s\n", result.Chunk.Location, strings.ReplaceAll(result.Chunk.Content, "\n", " "))
 	}
 
 	return nil

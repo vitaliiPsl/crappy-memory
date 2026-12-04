@@ -3,8 +3,10 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,9 +20,10 @@ CREATE TABLE IF NOT EXISTS documents (
 	id TEXT PRIMARY KEY,
 	scope TEXT NOT NULL,
 	content TEXT NOT NULL,
-	chunker TEXT NOT NULL,
+	metadata BLOB NOT NULL,
 	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
+	updated_at TEXT NOT NULL,
+	version TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS documents_scope_id ON documents(scope, id);
 CREATE TABLE IF NOT EXISTS chunks (
@@ -35,25 +38,26 @@ CREATE INDEX IF NOT EXISTS chunks_document_id ON chunks(document_id, id);
 `
 
 const (
-	documentColumns = "id, scope, content, chunker, created_at, updated_at"
+	documentColumns = "id, scope, content, metadata, created_at, updated_at, version"
 	chunkColumns    = "id, document_id, scope, position, location, content"
 
 	getQuery = "SELECT " + documentColumns + " FROM documents WHERE id = ?"
 
-	putDocumentQuery = `
+	createDocumentQuery = `
 INSERT INTO documents (` + documentColumns + `)
-VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET
-	scope = excluded.scope,
-	content = excluded.content,
-	chunker = excluded.chunker,
-	created_at = excluded.created_at,
-	updated_at = excluded.updated_at
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO NOTHING
 `
-	putChunkQuery       = "INSERT INTO chunks (" + chunkColumns + ") VALUES (?, ?, ?, ?, ?, ?)"
+	updateDocumentQuery = `
+UPDATE documents
+SET scope = ?, content = ?, metadata = ?, created_at = ?, updated_at = ?, version = ?
+WHERE id = ? AND version = ?
+`
+	deleteDocumentQuery = "DELETE FROM documents WHERE id = ? AND version = ?"
+	existsQuery         = "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?)"
+	insertChunkQuery    = "INSERT INTO chunks (" + chunkColumns + ") VALUES (?, ?, ?, ?, ?, ?)"
 	chunkIDsQuery       = "SELECT id FROM chunks WHERE document_id = ? ORDER BY id"
 	deleteChunksQuery   = "DELETE FROM chunks WHERE document_id = ?"
-	deleteDocumentQuery = "DELETE FROM documents WHERE id = ?"
 	listQuery           = "SELECT " + documentColumns + " FROM documents WHERE id > ?%s ORDER BY id LIMIT ?"
 	chunksQuery         = "SELECT " + chunkColumns + " FROM chunks WHERE id > ?%s ORDER BY id LIMIT ?"
 )
@@ -128,10 +132,67 @@ func (s *Store) List(ctx context.Context, filter source.Filter) (source.Page, er
 	return page, nil
 }
 
-func (s *Store) Put(ctx context.Context, document source.Document, chunks []source.Chunk) ([]string, error) {
+func (s *Store) Create(ctx context.Context, document source.Document, chunks []source.Chunk) error {
+	if document.ID == "" || document.Version == 0 {
+		return errors.New("source document ID and version are required")
+	}
+
+	metadata, err := json.Marshal(document.Metadata)
+	if err != nil {
+		return fmt.Errorf("encode source document metadata: %w", err)
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin source document write: %w", err)
+		return fmt.Errorf("begin source document creation: %w", err)
+	}
+
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	result, err := tx.ExecContext(ctx, createDocumentQuery,
+		document.ID,
+		document.Scope,
+		document.Content,
+		metadata,
+		document.CreatedAt.Format(time.RFC3339Nano),
+		document.UpdatedAt.Format(time.RFC3339Nano),
+		strconv.FormatUint(document.Version, 10),
+	)
+	if err != nil {
+		return fmt.Errorf("create source document: %w", err)
+	}
+
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count created source documents: %w", err)
+	}
+
+	if count == 0 {
+		return source.ErrAlreadyExists
+	}
+
+	if err := insertChunks(ctx, tx, chunks); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit source document creation: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Store) Update(ctx context.Context, document source.Document, chunks []source.Chunk, expectedVersion uint64) ([]string, error) {
+	metadata, err := json.Marshal(document.Metadata)
+	if err != nil {
+		return nil, fmt.Errorf("encode source document metadata: %w", err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin source document update: %w", err)
 	}
 
 	defer func() {
@@ -143,51 +204,44 @@ func (s *Store) Put(ctx context.Context, document source.Document, chunks []sour
 		return nil, fmt.Errorf("read previous chunks: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, putDocumentQuery,
-		document.ID,
+	result, err := tx.ExecContext(ctx, updateDocumentQuery,
 		document.Scope,
 		document.Content,
-		document.Chunker,
+		metadata,
 		document.CreatedAt.Format(time.RFC3339Nano),
 		document.UpdatedAt.Format(time.RFC3339Nano),
-	); err != nil {
-		return nil, fmt.Errorf("write source document: %w", err)
+		strconv.FormatUint(document.Version, 10),
+		document.ID,
+		strconv.FormatUint(expectedVersion, 10),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("update source document: %w", err)
+	}
+
+	if err := checkMutation(ctx, tx, result, document.ID); err != nil {
+		return nil, err
+	}
+
+	if document.Version <= expectedVersion {
+		return nil, errors.New("replacement source document version must increase")
 	}
 
 	if _, err := tx.ExecContext(ctx, deleteChunksQuery, document.ID); err != nil {
 		return nil, fmt.Errorf("remove previous chunks: %w", err)
 	}
 
-	statement, err := tx.PrepareContext(ctx, putChunkQuery)
-	if err != nil {
-		return nil, fmt.Errorf("prepare chunk write: %w", err)
-	}
-
-	defer func() {
-		_ = statement.Close()
-	}()
-
-	for _, chunk := range chunks {
-		if _, err := statement.ExecContext(ctx,
-			chunk.ID,
-			chunk.DocumentID,
-			chunk.Scope,
-			chunk.Position,
-			chunk.Location,
-			chunk.Content,
-		); err != nil {
-			return nil, fmt.Errorf("write chunk %q: %w", chunk.ID, err)
-		}
+	if err := insertChunks(ctx, tx, chunks); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit source document write: %w", err)
+		return nil, fmt.Errorf("commit source document update: %w", err)
 	}
 
 	return replaced, nil
 }
 
-func (s *Store) Delete(ctx context.Context, id string) ([]string, error) {
+func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin source document deletion: %w", err)
@@ -202,22 +256,17 @@ func (s *Store) Delete(ctx context.Context, id string) ([]string, error) {
 		return nil, fmt.Errorf("read chunks: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, deleteChunksQuery, id); err != nil {
-		return nil, fmt.Errorf("delete chunks: %w", err)
-	}
-
-	result, err := tx.ExecContext(ctx, deleteDocumentQuery, id)
+	result, err := tx.ExecContext(ctx, deleteDocumentQuery, id, strconv.FormatUint(expectedVersion, 10))
 	if err != nil {
 		return nil, fmt.Errorf("delete source document: %w", err)
 	}
 
-	count, err := result.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("count deleted source documents: %w", err)
+	if err := checkMutation(ctx, tx, result, id); err != nil {
+		return nil, err
 	}
 
-	if count == 0 {
-		return nil, source.ErrNotFound
+	if _, err := tx.ExecContext(ctx, deleteChunksQuery, id); err != nil {
+		return nil, fmt.Errorf("delete chunks: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -272,6 +321,54 @@ func (s *Store) Chunks(ctx context.Context, filter source.ChunkFilter) (source.C
 	return page, nil
 }
 
+func insertChunks(ctx context.Context, tx *sql.Tx, chunks []source.Chunk) error {
+	statement, err := tx.PrepareContext(ctx, insertChunkQuery)
+	if err != nil {
+		return fmt.Errorf("prepare chunk write: %w", err)
+	}
+
+	defer func() {
+		_ = statement.Close()
+	}()
+
+	for _, chunk := range chunks {
+		if _, err := statement.ExecContext(ctx,
+			chunk.ID,
+			chunk.DocumentID,
+			chunk.Scope,
+			chunk.Position,
+			chunk.Location,
+			chunk.Content,
+		); err != nil {
+			return fmt.Errorf("write chunk %q: %w", chunk.ID, err)
+		}
+	}
+
+	return nil
+}
+
+func checkMutation(ctx context.Context, tx *sql.Tx, result sql.Result, id string) error {
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count changed source documents: %w", err)
+	}
+
+	if count != 0 {
+		return nil
+	}
+
+	var exists bool
+	if err := tx.QueryRowContext(ctx, existsQuery, id).Scan(&exists); err != nil {
+		return fmt.Errorf("check source document existence: %w", err)
+	}
+
+	if !exists {
+		return source.ErrNotFound
+	}
+
+	return source.ErrConflict
+}
+
 func chunkIDs(ctx context.Context, tx *sql.Tx, documentID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, chunkIDsQuery, documentID)
 	if err != nil {
@@ -323,17 +420,23 @@ func in(column string, values []string) (string, []any) {
 func scanDocument(row interface{ Scan(...any) error }) (source.Document, error) {
 	var (
 		document             source.Document
+		metadata             []byte
 		createdAt, updatedAt string
 	)
 	if err := row.Scan(
 		&document.ID,
 		&document.Scope,
 		&document.Content,
-		&document.Chunker,
+		&metadata,
 		&createdAt,
 		&updatedAt,
+		&document.Version,
 	); err != nil {
 		return source.Document{}, err
+	}
+
+	if err := json.Unmarshal(metadata, &document.Metadata); err != nil {
+		return source.Document{}, fmt.Errorf("decode source document metadata: %w", err)
 	}
 
 	var err error

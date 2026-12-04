@@ -154,7 +154,7 @@ Vectors live in memory (`index/vector/storage/inmemory`) or in a SQLite table (`
 
 ## Sources
 
-Sources keep documents as received and search them by passage. `Put` replaces a whole document: it chunks the content, stores the document and its chunks in one transaction, then indexes only the passages that changed. Putting unchanged content again writes nothing; putting it with a different chunker re-chunks it.
+Sources keep documents as received and search them by passage. A document works like an entry: content in a scope, with JSON metadata, timestamps, and a version, under a UUIDv7 ID. Every write chunks the content, stores the document and its chunks in one transaction, then indexes only the passages that changed.
 
 ```go
 store, err := sourcesqlite.New(db)
@@ -166,13 +166,15 @@ sources := source.New(store, chunker,
     source.WithRetriever(keywords),
 )
 
-_, err = sources.Put(ctx, "docs/setup.md", "project:website", content)
+document, err := sources.Create(ctx, "project:website", content, source.WithMetadata("path", "docs/setup.md"))
+
+document, err = sources.Update(ctx, document.ID, document.Version, edited)
 
 results, err := sources.Search(ctx, "how do I install it", retrieval.WithScopes("project:website"))
 // results[0].Chunk.Location: "lines 1-5"
 ```
 
-A chunk's ID comes from its document, scope, and text, so an unchanged passage keeps its ID and index entries when the text around it changes, and a stale index can't return an edited passage. The recursive chunker works on any text: it splits at paragraph breaks, then lines, sentences, and words, and packs the pieces up to 2,000 characters. Text that only grows at the end, such as a conversation, keeps its earlier passages.
+Updates and deletes take the current version, as entries do. A chunk's ID comes from its document and text, so an unchanged passage keeps its ID and index entries when the text around it changes, and a stale index can't return an edited passage. The recursive chunker works on any text: it splits at paragraph breaks, then lines, sentences, and words, and packs the pieces up to 2,000 characters. Text that only grows at the end, such as a conversation, keeps its earlier passages. Each update re-chunks with the current chunker.
 
 The SQLite store keeps `documents` and `chunks` tables and can share a database with entries; give chunk vectors their own table with `WithTable`.
 
@@ -205,7 +207,7 @@ Everything is an interface. If something doesn't fit, replace it.
 | [Basic memory](examples/01-basic) | Entry lifecycle, source and metadata, scoped listing, and BM25 recall |
 | [SQLite](examples/02-sqlite) | Caller-owned database, persistence across reopening, scoped reads, and deletion |
 | [Hybrid search](examples/03-hybrid) | Ollama embeddings, keyword and vector indexes, and RRF merging |
-| [Sources](examples/04-sources) | Documents in SQLite, passage search with locations, replacement, and deletion |
+| [Sources](examples/04-sources) | Documents in SQLite, passage search with locations, updates, and deletion |
 
 Examples use temporary storage. Hybrid search requires local Ollama with `qwen3-embedding:0.6b` installed.
 

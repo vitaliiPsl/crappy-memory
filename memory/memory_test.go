@@ -25,7 +25,6 @@ func TestMemoryEntryLifecycle(t *testing.T) {
 	created, err := mem.Create(ctx, "personal", "Keep useful comments.\n",
 		memory.WithSource("session:original/message:1"),
 		memory.WithMetadata("category", "preference"),
-		memory.WithMetadata("obsolete", true),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +41,6 @@ func TestMemoryEntryLifecycle(t *testing.T) {
 	updated, err := mem.Update(ctx, created.ID, created.Version, "Explain intent.",
 		memory.WithSource("session:correction/message:2"),
 		memory.WithMetadata("category", "convention"),
-		memory.WithoutMetadata("obsolete"),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +209,6 @@ func TestMemoryMetadataOptionsPreserveUnchangedFields(t *testing.T) {
 	if _, err := mem.Update(ctx, updated.ID, updated.Version, "invalid",
 		memory.WithSource("unsaved"),
 		memory.WithMetadata("settings", "unsaved"),
-		memory.WithoutMetadata("nullable"),
 		memory.WithMetadata("unsupported", make(chan int)),
 	); err == nil {
 		t.Fatal("Update() accepted non-JSON metadata")
@@ -224,14 +221,12 @@ func TestMemoryMetadataOptionsPreserveUnchangedFields(t *testing.T) {
 
 	assertEntry(t, loaded, updated)
 
-	cleared, err := mem.Update(ctx, updated.ID, updated.Version, "corrected",
-		memory.WithSource(""), memory.WithoutMetadata("settings"), memory.WithoutMetadata("nullable"),
-	)
+	cleared, err := mem.Update(ctx, updated.ID, updated.Version, "corrected", memory.WithSource(""))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if cleared.Source != "" || len(cleared.Metadata) != 0 {
+	if cleared.Source != "" {
 		t.Fatalf("cleared entry = %+v", cleared)
 	}
 

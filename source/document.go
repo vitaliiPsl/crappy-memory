@@ -3,18 +3,20 @@ package source
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
 )
 
 type Document struct {
-	ID        string    `json:"id"`
-	Scope     string    `json:"scope"`
-	Content   string    `json:"content"`
-	Chunker   string    `json:"chunker"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string                     `json:"id"`
+	Scope     string                     `json:"scope"`
+	Content   string                     `json:"content"`
+	Metadata  map[string]json.RawMessage `json:"metadata,omitempty"`
+	CreatedAt time.Time                  `json:"created_at"`
+	UpdatedAt time.Time                  `json:"updated_at"`
+	Version   uint64                     `json:"version"`
 }
 
 type Chunk struct {
@@ -26,13 +28,42 @@ type Chunk struct {
 	Content    string `json:"content"`
 }
 
+type DocumentOption func(*Document) error
+
+func WithMetadata(key string, value any) DocumentOption {
+	return func(document *Document) error {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return fmt.Errorf("encode metadata %q: %w", key, err)
+		}
+
+		if document.Metadata == nil {
+			document.Metadata = make(map[string]json.RawMessage)
+		}
+
+		document.Metadata[key] = data
+
+		return nil
+	}
+}
+
+func applyDocumentOptions(document *Document, options []DocumentOption) error {
+	for _, option := range options {
+		if err := option(document); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func newChunks(document Document, passages []Passage) []Chunk {
 	occurrences := make(map[string]int, len(passages))
 
 	chunks := make([]Chunk, len(passages))
 	for position, passage := range passages {
 		chunks[position] = Chunk{
-			ID:         chunkID(document, passage.Content, occurrences[passage.Content]),
+			ID:         chunkID(document.ID, passage.Content, occurrences[passage.Content]),
 			DocumentID: document.ID,
 			Scope:      document.Scope,
 			Position:   position,
@@ -46,9 +77,9 @@ func newChunks(document Document, passages []Passage) []Chunk {
 	return chunks
 }
 
-func chunkID(document Document, content string, occurrence int) string {
+func chunkID(documentID, content string, occurrence int) string {
 	digest := sha256.New()
-	for _, part := range []string{document.ID, document.Scope, content, strconv.Itoa(occurrence)} {
+	for _, part := range []string{documentID, content, strconv.Itoa(occurrence)} {
 		_, _ = fmt.Fprintf(digest, "%d:%s", len(part), part)
 	}
 
