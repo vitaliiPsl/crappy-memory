@@ -53,9 +53,9 @@ func Items(ctx context.Context, store Store) iter.Seq2[retrieval.Item, error] {
 
 func item(entry Entry) retrieval.Item {
 	return retrieval.Item{
-		ID: entry.ID,
-		Scope: entry.Scope,
+		ID:      entry.ID,
+		Scope:   entry.Scope,
 		Version: entry.Version,
-		Text: entry.Content,
+		Text:    entry.Content,
 	}
 }

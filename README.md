@@ -22,6 +22,7 @@ Agents forget everything when a session ends. This library gives them durable me
 - [Search](#search)
 - [Vector search](#vector-search)
 - [Sources](#sources)
+- [Ingestion](#ingestion)
 - [Consistency](#consistency)
 - [Extending](#extending)
 - [Examples](#examples)
@@ -178,6 +179,28 @@ Updates and deletes take the current version, as entries do. A chunk's ID comes 
 
 The SQLite store keeps `documents` and `chunks` tables and can share a database with entries; give chunk vectors their own table with `WithTable`.
 
+## Ingestion
+
+An ingestor turns source passages into memory entries. Configured on `Sources`, it runs after every create and update with the document and the chunks that write added, so an edit sends only its new passages.
+
+```go
+model, err := ollama.New("gemma4")
+ingestor, err := ingestion.New(memories, model)
+
+sources := source.New(store, chunker,
+    source.WithIndexer(passages, onIndexError),
+    source.WithRetriever(passages),
+    source.WithIngestor(ingestor, onIngestError),
+)
+
+document, err := sources.Create(ctx, "project:payments", content)
+// memories now holds the facts worth keeping from content
+```
+
+The default ingestor packs passages into windows and shows each window to the model together with the most related entries already in memory. It adds the new facts the model returns with valid passage citations and drops the rest. Existing entries are never changed. Each entry's source is the document ID, and its `evidence` metadata holds the document version and the cited chunk IDs.
+
+Ingestion runs after the write and outside its lock. Failures go to the handler and never undo the write. The memory you pass in needs a retriever. Small models, such as 4B ones, tend to repeat facts that memory already holds.
+
 ## Consistency
 
 - `Memory` and `Sources` write to the store first, then update every index. Index failures go to the indexer's handler and never fail the write; a missed update heals on the entry's next write or the next rebuild.
@@ -193,6 +216,8 @@ Everything is an interface. If something doesn't fit, replace it.
 - **Store** — `memory.Store`
 - **Source store** — `source.Store`
 - **Chunker** — `source.Chunker`
+- **Ingestor** — `source.Ingestor`
+- **Model** — `ingestion.Model`
 - **Indexer** — `retrieval.Indexer`
 - **Retriever** — `retrieval.Retriever`, returning candidate IDs with their indexed version, or 0 if unknown
 - **Merger** — `retrieval.Merger`
@@ -208,14 +233,16 @@ Everything is an interface. If something doesn't fit, replace it.
 | [SQLite](examples/02-sqlite) | Caller-owned database, persistence across reopening, scoped reads, and deletion |
 | [Hybrid search](examples/03-hybrid) | Ollama embeddings, keyword and vector indexes, and RRF merging |
 | [Sources](examples/04-sources) | Documents in SQLite, passage search with locations, updates, and deletion |
+| [Ingestion](examples/05-ingestion) | Facts learned from a document and from its edit, with their evidence |
 
-Examples use temporary storage. Hybrid search requires local Ollama with `qwen3-embedding:0.6b` installed.
+Examples use temporary storage. Hybrid search requires local Ollama with `qwen3-embedding:0.6b` installed, and ingestion requires `gemma4`.
 
 ```sh
 go run ./examples/01-basic
 go run ./examples/02-sqlite
 go run ./examples/03-hybrid
 go run ./examples/04-sources
+go run ./examples/05-ingestion
 ```
 
 ## Validation

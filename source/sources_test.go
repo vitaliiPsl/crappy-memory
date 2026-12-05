@@ -23,7 +23,7 @@ func TestSourcesCreateStoresAndIndexesChunks(t *testing.T) {
 	ctx := t.Context()
 	store := newFakeStore()
 	index := newRecordingIndex()
-	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
+	sources := newSources(store, source.WithIndexer(index, failOnError(t)))
 
 	document, err := sources.Create(ctx, "project", "alpha\n\nbeta", source.WithMetadata("path", "notes.md"))
 	if err != nil {
@@ -67,7 +67,7 @@ func TestSourcesCreateRejectsInvalidDocumentsWithoutWriting(t *testing.T) {
 	failure := errors.New("unreadable")
 	store := newFakeStore()
 	index := newRecordingIndex()
-	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
+	sources := newSources(store, source.WithIndexer(index, failOnError(t)))
 
 	for _, test := range []struct {
 		scope, content string
@@ -82,7 +82,7 @@ func TestSourcesCreateRejectsInvalidDocumentsWithoutWriting(t *testing.T) {
 		}
 	}
 
-	broken := source.New(store, paragraphChunker{id: "broken", err: failure}, source.WithIndexer(index, failOnIndexError(t)))
+	broken := source.New(store, paragraphChunker{id: "broken", err: failure}, source.WithIndexer(index, failOnError(t)))
 	if _, err := broken.Create(t.Context(), "project", "alpha"); !errors.Is(err, failure) {
 		t.Fatalf("Create(chunker failure) error = %v, want %v", err, failure)
 	}
@@ -98,7 +98,7 @@ func TestSourcesUpdateReindexesOnlyChangedPassages(t *testing.T) {
 	ctx := t.Context()
 	store := newFakeStore()
 	index := newRecordingIndex()
-	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
+	sources := newSources(store, source.WithIndexer(index, failOnError(t)))
 
 	original, err := sources.Create(ctx, "project", "alpha\n\nbeta", source.WithMetadata("path", "notes.md"))
 	if err != nil {
@@ -139,7 +139,7 @@ func TestSourcesUpdateRejectsStaleVersionsWithoutIndexing(t *testing.T) {
 
 	ctx := t.Context()
 	index := newRecordingIndex()
-	sources := newSources(newFakeStore(), source.WithIndexer(index, failOnIndexError(t)))
+	sources := newSources(newFakeStore(), source.WithIndexer(index, failOnError(t)))
 
 	document, err := sources.Create(ctx, "project", "alpha")
 	if err != nil {
@@ -170,14 +170,14 @@ func TestSourcesUpdateRechunksWithTheCurrentChunker(t *testing.T) {
 	store := newFakeStore()
 	index := newRecordingIndex()
 
-	document, err := newSources(store, source.WithIndexer(index, failOnIndexError(t))).Create(ctx, "project", "alpha\n\nbeta")
+	document, err := newSources(store, source.WithIndexer(index, failOnError(t))).Create(ctx, "project", "alpha\n\nbeta")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	stale := chunkIDs(store.documentChunks(document.ID))
 
-	if _, err := source.New(store, wholeChunker{}, source.WithIndexer(index, failOnIndexError(t))).Update(ctx, document.ID, document.Version, document.Content); err != nil {
+	if _, err := source.New(store, wholeChunker{}, source.WithIndexer(index, failOnError(t))).Update(ctx, document.ID, document.Version, document.Content); err != nil {
 		t.Fatal(err)
 	}
 
@@ -240,7 +240,7 @@ func TestSourcesDeleteRemovesChunksFromIndexes(t *testing.T) {
 
 	ctx := t.Context()
 	index := newRecordingIndex()
-	sources := newSources(newFakeStore(), source.WithIndexer(index, failOnIndexError(t)))
+	sources := newSources(newFakeStore(), source.WithIndexer(index, failOnError(t)))
 
 	deleted, err := sources.Create(ctx, "project", "deleted\n\npassage")
 	if err != nil {
@@ -269,6 +269,84 @@ func TestSourcesDeleteRemovesChunksFromIndexes(t *testing.T) {
 
 	if err := sources.Delete(ctx, deleted.ID, deleted.Version); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("Delete(deleted) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSourcesIngestsCreatedDocumentsAfterStoringThem(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+	ingestor := newRecordingIngestor(store, nil)
+	sources := newSources(store, source.WithIngestor(ingestor, failOnError(t)))
+
+	document, err := sources.Create(ctx, "project", "alpha\n\nbeta")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []ingestion{{document: document, chunks: chunkIDs(store.documentChunks(document.ID)), stored: true}}
+	if got := ingestor.ingested(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ingested = %+v, want %+v", got, want)
+	}
+}
+
+func TestSourcesIngestsOnlyPassagesAddedByAnUpdate(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+	ingestor := newRecordingIngestor(store, nil)
+	sources := newSources(store, source.WithIngestor(ingestor, failOnError(t)))
+
+	created, err := sources.Create(ctx, "project", "alpha\n\nbeta")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edited, err := sources.Update(ctx, created.ID, created.Version, "alpha\n\ngamma\n\nbeta")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unchanged, err := sources.Update(ctx, edited.ID, edited.Version, edited.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sources.Delete(ctx, unchanged.ID, unchanged.Version); err != nil {
+		t.Fatal(err)
+	}
+
+	ingested := ingestor.ingested()
+	if len(ingested) != 2 || ingested[1].document.Version != edited.Version || len(ingested[1].chunks) != 1 || !ingested[1].stored {
+		t.Fatalf("ingested = %+v, want the created document and the passage added by the edit", ingested)
+	}
+
+	if added := ingested[1].chunks[0]; slices.Contains(ingested[0].chunks, added) {
+		t.Fatalf("ingested passage %q again after an update", added)
+	}
+}
+
+func TestSourcesReportsIngestErrorsWithoutFailingWrites(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("model unavailable")
+	store := newFakeStore()
+
+	var reported []error
+
+	sources := newSources(store, source.WithIngestor(newRecordingIngestor(store, failure), func(_ context.Context, err error) {
+		reported = append(reported, err)
+	}))
+
+	document, err := sources.Create(t.Context(), "project", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sources.Get(t.Context(), document.ID); err != nil || len(reported) != 1 || !errors.Is(reported[0], failure) {
+		t.Fatalf("Get() error = %v, reported = %v, want the stored document and one ingest error", err, reported)
 	}
 }
 
@@ -392,7 +470,7 @@ func TestSourcesSerializesIndexUpdatesOfOneDocument(t *testing.T) {
 	ctx := t.Context()
 	store := newFakeStore()
 	index := newRecordingIndex()
-	sources := newSources(store, source.WithIndexer(index, failOnIndexError(t)))
+	sources := newSources(store, source.WithIndexer(index, failOnError(t)))
 
 	document, err := sources.Create(ctx, "project", "shared\n\nold")
 	if err != nil {
@@ -431,11 +509,11 @@ func newSources(store source.Store, options ...source.Option) *source.Sources {
 	return source.New(store, paragraphChunker{id: "paragraphs/v1"}, options...)
 }
 
-func failOnIndexError(t *testing.T) func(context.Context, error) {
+func failOnError(t *testing.T) func(context.Context, error) {
 	t.Helper()
 
 	return func(_ context.Context, err error) {
-		t.Errorf("index error: %v", err)
+		t.Errorf("unexpected error: %v", err)
 	}
 }
 
@@ -590,6 +668,45 @@ func (i *recordingIndex) removed() []string {
 	defer i.mu.Unlock()
 
 	return slices.Clone(i.removes)
+}
+
+type ingestion struct {
+	document source.Document
+	chunks   []string
+	stored   bool
+}
+
+type recordingIngestor struct {
+	mu         sync.Mutex
+	store      source.Store
+	ingestions []ingestion
+	err        error
+}
+
+func newRecordingIngestor(store source.Store, err error) *recordingIngestor {
+	return &recordingIngestor{store: store, err: err}
+}
+
+func (i *recordingIngestor) Ingest(ctx context.Context, document source.Document, chunks []source.Chunk) error {
+	stored, err := i.store.Get(ctx, document.ID)
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	i.ingestions = append(i.ingestions, ingestion{
+		document: document,
+		chunks:   chunkIDs(chunks),
+		stored:   err == nil && stored.Version == document.Version,
+	})
+
+	return i.err
+}
+
+func (i *recordingIngestor) ingested() []ingestion {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	return slices.Clone(i.ingestions)
 }
 
 type fakeStore struct {
