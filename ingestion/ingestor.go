@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/vitaliipsl/crappy-memory/memory"
@@ -33,6 +31,12 @@ type Model interface {
 type Evidence struct {
 	DocumentVersion uint64   `json:"document_version"`
 	ChunkIDs        []string `json:"chunk_ids"`
+}
+
+type fact struct {
+	content  string
+	chunkIDs []string
+	known    []string
 }
 
 type Option func(*Ingestor)
@@ -78,35 +82,20 @@ func (i *Ingestor) Ingest(ctx context.Context, document source.Document, chunks 
 }
 
 func (i *Ingestor) learn(ctx context.Context, document source.Document, window []source.Chunk) error {
-	related, err := i.memory.Search(ctx, text(window), retrieval.WithScopes(document.Scope))
-	if err != nil {
-		return fmt.Errorf("search related memories: %w", err)
-	}
-
-	request, err := prompt(document, window, related)
+	facts, err := i.extract(ctx, document, window)
 	if err != nil {
 		return err
 	}
 
-	response, err := i.model.Generate(ctx, instructions, request, schema)
-	if err != nil {
-		return fmt.Errorf("extract facts: %w", err)
-	}
-
-	facts, err := decode(response)
+	facts, err = i.deduplicate(ctx, document.Scope, facts)
 	if err != nil {
 		return err
 	}
 
 	for _, fact := range facts {
-		chunkIDs := cited(window, fact.Passages)
-		if strings.TrimSpace(fact.Content) == "" || len(chunkIDs) == 0 {
-			continue
-		}
-
-		if _, err := i.memory.Create(ctx, document.Scope, fact.Content,
+		if _, err := i.memory.Create(ctx, document.Scope, fact.content,
 			memory.WithSource(document.ID),
-			memory.WithMetadata(EvidenceKey, Evidence{DocumentVersion: document.Version, ChunkIDs: chunkIDs}),
+			memory.WithMetadata(EvidenceKey, Evidence{DocumentVersion: document.Version, ChunkIDs: fact.chunkIDs}),
 		); err != nil {
 			return fmt.Errorf("remember fact: %w", err)
 		}
@@ -135,29 +124,4 @@ func (i *Ingestor) windows(chunks []source.Chunk) [][]source.Chunk {
 	}
 
 	return windows
-}
-
-func text(window []source.Chunk) string {
-	contents := make([]string, len(window))
-	for position, chunk := range window {
-		contents[position] = chunk.Content
-	}
-
-	return strings.Join(contents, "\n\n")
-}
-
-func cited(window []source.Chunk, passages []int) []string {
-	var ids []string
-
-	for _, passage := range passages {
-		if passage < 1 || passage > len(window) {
-			continue
-		}
-
-		if id := window[passage-1].ID; !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-
-	return ids
 }

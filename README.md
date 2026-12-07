@@ -197,9 +197,9 @@ document, err := sources.Create(ctx, "project:payments", content)
 // memories now holds the facts worth keeping from content
 ```
 
-The default ingestor packs passages into windows and shows each window to the model together with the most related entries already in memory. It adds the new facts the model returns with valid passage citations and drops the rest. Existing entries are never changed. Each entry's source is the document ID, and its `evidence` metadata holds the document version and the cited chunk IDs.
+The default ingestor packs passages into windows and asks the model for the facts each window states, keeping those with valid passage citations. It then searches memory for each fact, drops exact repeats, and shows the model each remaining fact with its closest entries, in one call per window, to drop the ones memory already holds. Existing entries are never changed. Each entry's source is the document ID, and its `evidence` metadata holds the document version and the cited chunk IDs.
 
-Ingestion runs after the write and outside its lock. Failures go to the handler and never undo the write. The memory you pass in needs a retriever. Small models, such as 4B ones, tend to repeat facts that memory already holds.
+Ingestion runs after the write and outside its lock. Failures go to the handler and never undo the write. The memory you pass in needs a retriever. Small models, such as 4B ones, judge duplicates poorly and can drop new facts as already known.
 
 ## Consistency
 
