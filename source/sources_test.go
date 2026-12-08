@@ -285,13 +285,15 @@ func TestSourcesIngestsCreatedDocumentsAfterStoringThem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []ingestion{{document: document, chunks: chunkIDs(store.documentChunks(document.ID)), stored: true}}
+	chunks := chunkIDs(store.documentChunks(document.ID))
+
+	want := []ingestion{{document: document, chunks: chunks, added: chunks, stored: true}}
 	if got := ingestor.ingested(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ingested = %+v, want %+v", got, want)
 	}
 }
 
-func TestSourcesIngestsOnlyPassagesAddedByAnUpdate(t *testing.T) {
+func TestSourcesIngestsUpdatesWithThePassagesTheyAdded(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -309,6 +311,8 @@ func TestSourcesIngestsOnlyPassagesAddedByAnUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	chunks := chunkIDs(store.documentChunks(edited.ID))
+
 	unchanged, err := sources.Update(ctx, edited.ID, edited.Version, edited.Content)
 	if err != nil {
 		t.Fatal(err)
@@ -319,12 +323,16 @@ func TestSourcesIngestsOnlyPassagesAddedByAnUpdate(t *testing.T) {
 	}
 
 	ingested := ingestor.ingested()
-	if len(ingested) != 2 || ingested[1].document.Version != edited.Version || len(ingested[1].chunks) != 1 || !ingested[1].stored {
-		t.Fatalf("ingested = %+v, want the created document and the passage added by the edit", ingested)
+	if len(ingested) != 2 || ingested[1].document.Version != edited.Version || !ingested[1].stored {
+		t.Fatalf("ingested = %+v, want the created document and the edit", ingested)
 	}
 
-	if added := ingested[1].chunks[0]; slices.Contains(ingested[0].chunks, added) {
-		t.Fatalf("ingested passage %q again after an update", added)
+	if !slices.Equal(ingested[1].chunks, chunks) {
+		t.Fatalf("ingested chunks = %q, want every current chunk %q", ingested[1].chunks, chunks)
+	}
+
+	if added := ingested[1].added; len(added) != 1 || slices.Contains(ingested[0].chunks, added[0]) {
+		t.Fatalf("ingested added chunks = %q, want only the passage the edit added", added)
 	}
 }
 
@@ -673,6 +681,7 @@ func (i *recordingIndex) removed() []string {
 type ingestion struct {
 	document source.Document
 	chunks   []string
+	added    []string
 	stored   bool
 }
 
@@ -687,7 +696,7 @@ func newRecordingIngestor(store source.Store, err error) *recordingIngestor {
 	return &recordingIngestor{store: store, err: err}
 }
 
-func (i *recordingIngestor) Ingest(ctx context.Context, document source.Document, chunks []source.Chunk) error {
+func (i *recordingIngestor) Ingest(ctx context.Context, document source.Document, chunks, added []source.Chunk) error {
 	stored, err := i.store.Get(ctx, document.ID)
 
 	i.mu.Lock()
@@ -696,6 +705,7 @@ func (i *recordingIngestor) Ingest(ctx context.Context, document source.Document
 	i.ingestions = append(i.ingestions, ingestion{
 		document: document,
 		chunks:   chunkIDs(chunks),
+		added:    chunkIDs(added),
 		stored:   err == nil && stored.Version == document.Version,
 	})
 

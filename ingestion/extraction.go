@@ -19,6 +19,7 @@ Each fact must:
 - state one coherent piece of information
 - be supported by the passages listed in its "passages" field
 
+Take facts only from NEW passages. CONTEXT passages are there to help you understand them; cite one only when a fact also depends on it.
 Write facts as plain sentences, without passage numbers or citations.
 Skip greetings, filler, speculation, and details that only matter inside these passages.
 Return an empty list when nothing is worth remembering.`
@@ -41,8 +42,8 @@ var extractionSchema = json.RawMessage(`{
 	"required": ["facts"]
 }`)
 
-func (i *Ingestor) extract(ctx context.Context, document source.Document, window []source.Chunk) ([]fact, error) {
-	request, err := extractionPrompt(document, window)
+func (i *Ingestor) extract(ctx context.Context, document source.Document, passages, window []source.Chunk) ([]fact, error) {
+	request, err := extractionPrompt(document, passages, window)
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +65,8 @@ func (i *Ingestor) extract(ctx context.Context, document source.Document, window
 
 	facts := make([]fact, 0, len(result.Facts))
 	for _, extracted := range result.Facts {
-		chunkIDs := cited(window, extracted.Passages)
-		if strings.TrimSpace(extracted.Content) != "" && len(chunkIDs) > 0 {
+		chunkIDs, citesWindow := cited(passages, window, extracted.Passages)
+		if strings.TrimSpace(extracted.Content) != "" && citesWindow {
 			facts = append(facts, fact{content: extracted.Content, chunkIDs: chunkIDs})
 		}
 	}
@@ -73,7 +74,7 @@ func (i *Ingestor) extract(ctx context.Context, document source.Document, window
 	return facts, nil
 }
 
-func extractionPrompt(document source.Document, window []source.Chunk) (string, error) {
+func extractionPrompt(document source.Document, passages, window []source.Chunk) (string, error) {
 	var builder strings.Builder
 
 	if len(document.Metadata) > 0 {
@@ -87,30 +88,36 @@ func extractionPrompt(document source.Document, window []source.Chunk) (string, 
 
 	builder.WriteString("Passages:\n")
 
-	for position, chunk := range window {
-		header := fmt.Sprintf("[%d]", position+1)
-		if chunk.Location != "" {
-			header += " " + chunk.Location
+	for position, chunk := range passages {
+		label := "CONTEXT"
+		if slices.Contains(window, chunk) {
+			label = "NEW"
 		}
 
-		fmt.Fprintf(&builder, "\n%s\n%s\n", header, chunk.Content)
+		fmt.Fprintf(&builder, "\n[%d] %s\n%s\n", position+1, label, chunk.Content)
 	}
 
 	return builder.String(), nil
 }
 
-func cited(window []source.Chunk, passages []int) []string {
-	var ids []string
+func cited(passages, window []source.Chunk, numbers []int) ([]string, bool) {
+	var (
+		ids         []string
+		citesWindow bool
+	)
 
-	for _, passage := range passages {
-		if passage < 1 || passage > len(window) {
+	for _, number := range numbers {
+		if number < 1 || number > len(passages) {
 			continue
 		}
 
-		if id := window[passage-1].ID; !slices.Contains(ids, id) {
-			ids = append(ids, id)
+		chunk := passages[number-1]
+		citesWindow = citesWindow || slices.Contains(window, chunk)
+
+		if !slices.Contains(ids, chunk.ID) {
+			ids = append(ids, chunk.ID)
 		}
 	}
 
-	return ids
+	return ids, citesWindow
 }

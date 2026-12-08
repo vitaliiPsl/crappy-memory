@@ -15,8 +15,10 @@ import (
 var _ source.Ingestor = (*Ingestor)(nil)
 
 const (
-	DefaultWindowSize = 6000
+	DefaultWindowSize = 12000
 	EvidenceKey       = "evidence"
+
+	nearbyGap = 2
 )
 
 type Memory interface {
@@ -71,9 +73,11 @@ func New(memory Memory, model Model, options ...Option) (*Ingestor, error) {
 	return ingestor, nil
 }
 
-func (i *Ingestor) Ingest(ctx context.Context, document source.Document, chunks []source.Chunk) error {
-	for _, window := range i.windows(chunks) {
-		if err := i.learn(ctx, document, window); err != nil {
+func (i *Ingestor) Ingest(ctx context.Context, document source.Document, chunks, added []source.Chunk) error {
+	for _, window := range i.windows(chunks, added) {
+		passages := surrounding(chunks, window[0].Position, window[len(window)-1].Position)
+
+		if err := i.learn(ctx, document, passages, window); err != nil {
 			return err
 		}
 	}
@@ -81,8 +85,8 @@ func (i *Ingestor) Ingest(ctx context.Context, document source.Document, chunks 
 	return nil
 }
 
-func (i *Ingestor) learn(ctx context.Context, document source.Document, window []source.Chunk) error {
-	facts, err := i.extract(ctx, document, window)
+func (i *Ingestor) learn(ctx context.Context, document source.Document, passages, window []source.Chunk) error {
+	facts, err := i.extract(ctx, document, passages, window)
 	if err != nil {
 		return err
 	}
@@ -104,24 +108,33 @@ func (i *Ingestor) learn(ctx context.Context, document source.Document, window [
 	return nil
 }
 
-func (i *Ingestor) windows(chunks []source.Chunk) [][]source.Chunk {
-	var (
-		windows [][]source.Chunk
-		size    int
-	)
+func (i *Ingestor) windows(chunks, added []source.Chunk) [][]source.Chunk {
+	var windows [][]source.Chunk
 
-	for _, chunk := range chunks {
-		length := utf8.RuneCountInString(chunk.Content)
-		if last := len(windows) - 1; last >= 0 && size+length <= i.windowSize {
+	for index, chunk := range added {
+		if last := len(windows) - 1; last >= 0 &&
+			chunk.Position-added[index-1].Position-1 <= nearbyGap &&
+			size(surrounding(chunks, windows[last][0].Position, chunk.Position)) <= i.windowSize {
 			windows[last] = append(windows[last], chunk)
-			size += length
 
 			continue
 		}
 
 		windows = append(windows, []source.Chunk{chunk})
-		size = length
 	}
 
 	return windows
+}
+
+func surrounding(chunks []source.Chunk, first, last int) []source.Chunk {
+	return chunks[max(first-1, 0):min(last+2, len(chunks))]
+}
+
+func size(chunks []source.Chunk) int {
+	var total int
+	for _, chunk := range chunks {
+		total += utf8.RuneCountInString(chunk.Content)
+	}
+
+	return total
 }

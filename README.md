@@ -181,7 +181,7 @@ The SQLite store keeps `documents` and `chunks` tables and can share a database 
 
 ## Ingestion
 
-An ingestor turns source passages into memory entries. Configured on `Sources`, it runs after every create and update with the document and the chunks that write added, so an edit sends only its new passages.
+An ingestor turns source passages into memory entries. Configured on `Sources`, it runs after every create and update with the document, all its chunks, and the chunks that write added.
 
 ```go
 model, err := ollama.New("gemma4")
@@ -197,7 +197,7 @@ document, err := sources.Create(ctx, "project:payments", content)
 // memories now holds the facts worth keeping from content
 ```
 
-The default ingestor packs passages into windows and asks the model for the facts each window states, keeping those with valid passage citations. It then searches memory for each fact, drops exact repeats, and shows the model each remaining fact with its closest entries, in one call per window, to drop the ones memory already holds. Existing entries are never changed. Each entry's source is the document ID, and its `evidence` metadata holds the document version and the cited chunk IDs.
+The default ingestor packs added passages into windows, keeping nearby edits together, and shows the passage before and after each window as context. A window, context included, holds up to 12,000 characters by default. It asks the model for the facts the added passages state and keeps those that cite at least one of them. It then searches memory for each fact, drops exact repeats, and shows the model each remaining fact with its closest entries, in one call per window, to drop the ones memory already holds. Existing entries are never changed. Each entry's source is the document ID, and its `evidence` metadata holds the document version and the cited chunk IDs.
 
 Ingestion runs after the write and outside its lock. Failures go to the handler and never undo the write. The memory you pass in needs a retriever. Small models, such as 4B ones, judge duplicates poorly and can drop new facts as already known.
 

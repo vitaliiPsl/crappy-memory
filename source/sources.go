@@ -94,7 +94,7 @@ func (s *Sources) Create(ctx context.Context, scope, content string, options ...
 		return Document{}, err
 	}
 
-	s.ingest(ctx, document, chunks)
+	s.ingest(ctx, document, chunks, chunks)
 
 	return document, nil
 }
@@ -104,12 +104,12 @@ func (s *Sources) Update(ctx context.Context, id string, expectedVersion uint64,
 		return Document{}, errors.New("source document content is required")
 	}
 
-	document, added, err := s.update(ctx, id, expectedVersion, content, options)
+	document, chunks, added, err := s.update(ctx, id, expectedVersion, content, options)
 	if err != nil {
 		return Document{}, err
 	}
 
-	s.ingest(ctx, document, added)
+	s.ingest(ctx, document, chunks, added)
 
 	return document, nil
 }
@@ -210,17 +210,17 @@ func (s *Sources) create(ctx context.Context, document Document, chunks []Chunk)
 	return nil
 }
 
-func (s *Sources) update(ctx context.Context, id string, expectedVersion uint64, content string, options []DocumentOption) (Document, []Chunk, error) {
+func (s *Sources) update(ctx context.Context, id string, expectedVersion uint64, content string, options []DocumentOption) (Document, []Chunk, []Chunk, error) {
 	s.writes.Lock()
 	defer s.writes.Unlock()
 
 	document, err := s.store.Get(ctx, id)
 	if err != nil {
-		return Document{}, nil, err
+		return Document{}, nil, nil, err
 	}
 
 	if err := applyDocumentOptions(&document, options); err != nil {
-		return Document{}, nil, err
+		return Document{}, nil, nil, err
 	}
 
 	document.Content = content
@@ -229,15 +229,15 @@ func (s *Sources) update(ctx context.Context, id string, expectedVersion uint64,
 
 	chunks, err := s.chunk(document)
 	if err != nil {
-		return Document{}, nil, err
+		return Document{}, nil, nil, err
 	}
 
 	replaced, err := s.store.Update(ctx, document, chunks, expectedVersion)
 	if err != nil {
-		return Document{}, nil, err
+		return Document{}, nil, nil, err
 	}
 
-	return document, s.reindex(ctx, chunks, replaced), nil
+	return document, chunks, s.reindex(ctx, chunks, replaced), nil
 }
 
 func (s *Sources) chunk(document Document) ([]Chunk, error) {
@@ -273,12 +273,12 @@ func (s *Sources) reindex(ctx context.Context, chunks []Chunk, replaced []string
 	return added
 }
 
-func (s *Sources) ingest(ctx context.Context, document Document, chunks []Chunk) {
-	if s.ingestor == nil || len(chunks) == 0 {
+func (s *Sources) ingest(ctx context.Context, document Document, chunks, added []Chunk) {
+	if s.ingestor == nil || len(added) == 0 {
 		return
 	}
 
-	if err := s.ingestor.Ingest(ctx, document, chunks); err != nil {
+	if err := s.ingestor.Ingest(ctx, document, chunks, added); err != nil {
 		s.onIngestError(ctx, fmt.Errorf("ingest source document %q at version %d: %w", document.ID, document.Version, err))
 	}
 }
