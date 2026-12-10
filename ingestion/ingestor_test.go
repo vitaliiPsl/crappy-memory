@@ -15,11 +15,11 @@ import (
 	"github.com/vitaliipsl/crappy-memory/source"
 )
 
-func TestIngestorRemembersCitedFacts(t *testing.T) {
+func TestIngestorRemembersQuotedFacts(t *testing.T) {
 	t.Parallel()
 
 	memories := newFakeMemory()
-	model := newFakeModel(`{"facts":[{"content":"Callbacks are idempotent.","passages":[1]},{"content":"Amounts use minor units.","passages":[2,1,2]}]}`)
+	model := newFakeModel(`{"facts":[{"content":"Callbacks are idempotent.","quotes":["Callbacks repeat."]},{"content":"Amounts use minor units.","quotes":["Use cents.","Callbacks repeat.","Use cents."]}]}`)
 
 	document := source.Document{ID: "readme", Scope: "project", Version: 3, Metadata: map[string]json.RawMessage{"path": json.RawMessage(`"payments/README.md"`)}}
 	chunks := []source.Chunk{
@@ -32,8 +32,8 @@ func TestIngestorRemembersCitedFacts(t *testing.T) {
 	}
 
 	assertRemembered(t, memories, []remembered{
-		{scope: "project", content: "Callbacks are idempotent.", source: "readme", evidence: ingestion.Evidence{DocumentVersion: 3, ChunkIDs: []string{"a"}}},
-		{scope: "project", content: "Amounts use minor units.", source: "readme", evidence: ingestion.Evidence{DocumentVersion: 3, ChunkIDs: []string{"b", "a"}}},
+		{scope: "project", content: "Callbacks are idempotent.", evidence: quoted("readme", "Callbacks repeat.")},
+		{scope: "project", content: "Amounts use minor units.", evidence: quoted("readme", "Use cents.", "Callbacks repeat.")},
 	})
 
 	if got := queried(memories); !slices.Equal(got, []string{"Callbacks are idempotent.", "Amounts use minor units."}) {
@@ -61,28 +61,31 @@ Use cents.
 	}
 }
 
-func TestIngestorDropsFactsWithoutValidCitations(t *testing.T) {
+func TestIngestorKeepsOnlyQuotesFoundInThePassages(t *testing.T) {
 	t.Parallel()
 
 	memories := newFakeMemory()
 	model := newFakeModel(`{"facts":[
-		{"content":" ","passages":[1]},
-		{"content":"Uncited.","passages":[]},
-		{"content":"Out of range.","passages":[0,3]},
-		{"content":"Partly cited.","passages":[3,1]}
+		{"content":" ","quotes":["First."]},
+		{"content":"Unquoted.","quotes":[]},
+		{"content":"Blank quote.","quotes":[" "]},
+		{"content":"Paraphrased.","quotes":["The first one."]},
+		{"content":"Partly quoted.","quotes":["Invented.","first."]},
+		{"content":"Reformatted.","quotes":["deploy with make deploy  FROM MAIN."]}
 	]}`)
 
-	chunks := []source.Chunk{{ID: "a", Content: "First."}, {ID: "b", Position: 1, Content: "Second."}}
+	chunks := []source.Chunk{{ID: "a", Content: "First."}, {ID: "b", Position: 1, Content: "Deploy with `make deploy`\nfrom main."}}
 
 	if err := newIngestor(t, memories, model).Ingest(t.Context(), source.Document{ID: "notes", Scope: "project", Version: 1}, chunks, chunks); err != nil {
 		t.Fatal(err)
 	}
 
 	assertRemembered(t, memories, []remembered{
-		{scope: "project", content: "Partly cited.", source: "notes", evidence: ingestion.Evidence{DocumentVersion: 1, ChunkIDs: []string{"a"}}},
+		{scope: "project", content: "Partly quoted.", evidence: quoted("notes", "first.")},
+		{scope: "project", content: "Reformatted.", evidence: quoted("notes", "deploy with make deploy  FROM MAIN.")},
 	})
 
-	if prompt := model.calls[0].prompt; prompt != "Passages:\n\n[1] NEW\nFirst.\n\n[2] NEW\nSecond.\n" {
+	if prompt := model.calls[0].prompt; prompt != "Passages:\n\n[1] NEW\nFirst.\n\n[2] NEW\nDeploy with `make deploy`\nfrom main.\n" {
 		t.Fatalf("prompt without metadata = %q", prompt)
 	}
 }
@@ -99,11 +102,11 @@ func TestIngestorSkipsFactsMemoryAlreadyHolds(t *testing.T) {
 
 	model := newFakeModel(
 		`{"facts":[
-			{"content":"Refunds are allowed within 90 days of the charge.","passages":[1]},
-			{"content":"Callbacks are idempotent.","passages":[1]},
-			{"content":"Amounts use minor units.","passages":[1]},
-			{"content":"Settlement runs nightly.","passages":[1]},
-			{"content":" refunds are allowed within 90 days of the  CHARGE.","passages":[1]}
+			{"content":"Refunds are allowed within 90 days of the charge.","quotes":["Payments notes."]},
+			{"content":"Callbacks are idempotent.","quotes":["Payments notes."]},
+			{"content":"Amounts use minor units.","quotes":["Payments notes."]},
+			{"content":"Settlement runs nightly.","quotes":["Payments notes."]},
+			{"content":" refunds are allowed within 90 days of the  CHARGE.","quotes":["Payments notes."]}
 		]}`,
 		`{"duplicates":[{"fact":1,"memory":2},{"fact":2,"memory":5},{"fact":9,"memory":1}]}`,
 	)
@@ -115,8 +118,8 @@ func TestIngestorSkipsFactsMemoryAlreadyHolds(t *testing.T) {
 	}
 
 	assertRemembered(t, memories, []remembered{
-		{scope: "project", content: "Callbacks are idempotent.", source: "notes", evidence: ingestion.Evidence{DocumentVersion: 1, ChunkIDs: []string{"a"}}},
-		{scope: "project", content: "Amounts use minor units.", source: "notes", evidence: ingestion.Evidence{DocumentVersion: 1, ChunkIDs: []string{"a"}}},
+		{scope: "project", content: "Callbacks are idempotent.", evidence: quoted("notes", "Payments notes.")},
+		{scope: "project", content: "Amounts use minor units.", evidence: quoted("notes", "Payments notes.")},
 	})
 
 	want := []string{"Refunds are allowed within 90 days of the charge.", "Callbacks are idempotent.", "Amounts use minor units.", "Settlement runs nightly."}
@@ -145,8 +148,8 @@ func TestIngestorShowsNeighboursAsContextWithinTheWindowSize(t *testing.T) {
 
 	memories := newFakeMemory()
 	model := newFakeModel(
-		`{"facts":[{"content":"From the second chunk.","passages":[2]},{"content":"Only from context.","passages":[3]}]}`,
-		`{"facts":[{"content":"From the third chunk and its context.","passages":[2,1]}]}`,
+		`{"facts":[{"content":"From the second chunk.","quotes":["bbbb"]},{"content":"Only from context.","quotes":["cccc"]}]}`,
+		`{"facts":[{"content":"From the third chunk and its context.","quotes":["cccc","bbbb"]}]}`,
 	)
 
 	chunks := []source.Chunk{
@@ -161,8 +164,8 @@ func TestIngestorShowsNeighboursAsContextWithinTheWindowSize(t *testing.T) {
 	}
 
 	assertRemembered(t, memories, []remembered{
-		{scope: "project", content: "From the second chunk.", source: "notes", evidence: ingestion.Evidence{DocumentVersion: 2, ChunkIDs: []string{"b"}}},
-		{scope: "project", content: "From the third chunk and its context.", source: "notes", evidence: ingestion.Evidence{DocumentVersion: 2, ChunkIDs: []string{"c", "b"}}},
+		{scope: "project", content: "From the second chunk.", evidence: quoted("notes", "bbbb")},
+		{scope: "project", content: "From the third chunk and its context.", evidence: quoted("notes", "cccc", "bbbb")},
 	})
 
 	want := []string{
@@ -228,7 +231,7 @@ func TestIngestorStopsAtTheFirstFailure(t *testing.T) {
 	failure := errors.New("unavailable")
 	chunks := []source.Chunk{{ID: "a", Content: "First."}, {ID: "b", Position: 1, Content: "Second."}}
 	document := source.Document{ID: "notes", Scope: "project", Version: 1}
-	extracted := `{"facts":[{"content":"A fact.","passages":[1]}]}`
+	extracted := `{"facts":[{"content":"A fact.","quotes":["First."]}]}`
 	unique := `{"duplicates":[]}`
 
 	for _, test := range []struct {
@@ -280,8 +283,8 @@ func newIngestor(t *testing.T, memories *fakeMemory, model *fakeModel, options .
 }
 
 type remembered struct {
-	scope, content, source string
-	evidence               ingestion.Evidence
+	scope, content string
+	evidence       []ingestion.Evidence
 }
 
 func assertRemembered(t *testing.T, memories *fakeMemory, want []remembered) {
@@ -289,17 +292,21 @@ func assertRemembered(t *testing.T, memories *fakeMemory, want []remembered) {
 
 	got := make([]remembered, len(memories.entries))
 	for position, entry := range memories.entries {
-		var evidence ingestion.Evidence
+		var evidence []ingestion.Evidence
 		if err := json.Unmarshal(entry.Metadata[ingestion.EvidenceKey], &evidence); err != nil {
 			t.Fatal(err)
 		}
 
-		got[position] = remembered{scope: entry.Scope, content: entry.Content, source: entry.Source, evidence: evidence}
+		got[position] = remembered{scope: entry.Scope, content: entry.Content, evidence: evidence}
 	}
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("remembered = %+v, want %+v", got, want)
 	}
+}
+
+func quoted(documentID string, quotes ...string) []ingestion.Evidence {
+	return []ingestion.Evidence{{DocumentID: documentID, Quotes: quotes}}
 }
 
 func prompted(model *fakeModel) []string {

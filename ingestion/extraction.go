@@ -17,9 +17,10 @@ Return facts that will help later: decisions, rules, procedures, preferences, co
 Each fact must:
 - be self-contained and understandable without the passages, naming what it is about
 - state one coherent piece of information
-- be supported by the passages listed in its "passages" field
+- be supported by the quotes in its "quotes" field
 
-Take facts only from NEW passages. CONTEXT passages are there to help you understand them; cite one only when a fact also depends on it.
+Quote the sentences that state each fact, copied word for word from the passages.
+Take facts only from NEW passages. CONTEXT passages are there to help you understand them; quote one only when a fact also depends on it.
 Write facts as plain sentences, without passage numbers or citations.
 Skip greetings, filler, speculation, and details that only matter inside these passages.
 Return an empty list when nothing is worth remembering.`
@@ -33,9 +34,9 @@ var extractionSchema = json.RawMessage(`{
 				"type": "object",
 				"properties": {
 					"content": {"type": "string"},
-					"passages": {"type": "array", "items": {"type": "integer"}}
+					"quotes": {"type": "array", "items": {"type": "string"}}
 				},
-				"required": ["content", "passages"]
+				"required": ["content", "quotes"]
 			}
 		}
 	},
@@ -55,8 +56,8 @@ func (i *Ingestor) extract(ctx context.Context, document source.Document, passag
 
 	var result struct {
 		Facts []struct {
-			Content  string `json:"content"`
-			Passages []int  `json:"passages"`
+			Content string   `json:"content"`
+			Quotes  []string `json:"quotes"`
 		} `json:"facts"`
 	}
 	if err := json.Unmarshal([]byte(response), &result); err != nil {
@@ -65,9 +66,9 @@ func (i *Ingestor) extract(ctx context.Context, document source.Document, passag
 
 	facts := make([]fact, 0, len(result.Facts))
 	for _, extracted := range result.Facts {
-		chunkIDs, citesWindow := cited(passages, window, extracted.Passages)
-		if strings.TrimSpace(extracted.Content) != "" && citesWindow {
-			facts = append(facts, fact{content: extracted.Content, chunkIDs: chunkIDs})
+		quotes, quotesWindow := verified(passages, window, extracted.Quotes)
+		if strings.TrimSpace(extracted.Content) != "" && quotesWindow {
+			facts = append(facts, fact{content: extracted.Content, quotes: quotes})
 		}
 	}
 
@@ -100,24 +101,30 @@ func extractionPrompt(document source.Document, passages, window []source.Chunk)
 	return builder.String(), nil
 }
 
-func cited(passages, window []source.Chunk, numbers []int) ([]string, bool) {
+func verified(passages, window []source.Chunk, quotes []string) ([]string, bool) {
 	var (
-		ids         []string
-		citesWindow bool
+		found        []string
+		quotesWindow bool
 	)
 
-	for _, number := range numbers {
-		if number < 1 || number > len(passages) {
+	for _, quote := range quotes {
+		if slices.Contains(found, quote) || !slices.ContainsFunc(passages, func(chunk source.Chunk) bool { return contains(chunk.Content, quote) }) {
 			continue
 		}
 
-		chunk := passages[number-1]
-		citesWindow = citesWindow || slices.Contains(window, chunk)
-
-		if !slices.Contains(ids, chunk.ID) {
-			ids = append(ids, chunk.ID)
-		}
+		found = append(found, quote)
+		quotesWindow = quotesWindow || slices.ContainsFunc(window, func(chunk source.Chunk) bool { return contains(chunk.Content, quote) })
 	}
 
-	return ids, citesWindow
+	return found, quotesWindow
+}
+
+func contains(text, quote string) bool {
+	quote = normalize(quote)
+
+	return quote != "" && strings.Contains(normalize(text), quote)
+}
+
+func normalize(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(text, "`", "")), " "))
 }

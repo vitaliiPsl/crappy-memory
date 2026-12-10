@@ -31,14 +31,14 @@ type Model interface {
 }
 
 type Evidence struct {
-	DocumentVersion uint64   `json:"document_version"`
-	ChunkIDs        []string `json:"chunk_ids"`
+	DocumentID string   `json:"document_id"`
+	Quotes     []string `json:"quotes"`
 }
 
 type fact struct {
-	content  string
-	chunkIDs []string
-	known    []string
+	content string
+	quotes  []string
+	known   []string
 }
 
 type Option func(*Ingestor)
@@ -98,8 +98,7 @@ func (i *Ingestor) learn(ctx context.Context, document source.Document, passages
 
 	for _, fact := range facts {
 		if _, err := i.memory.Create(ctx, document.Scope, fact.content,
-			memory.WithSource(document.ID),
-			memory.WithMetadata(EvidenceKey, Evidence{DocumentVersion: document.Version, ChunkIDs: fact.chunkIDs}),
+			memory.WithMetadata(EvidenceKey, []Evidence{{DocumentID: document.ID, Quotes: fact.quotes}}),
 		); err != nil {
 			return fmt.Errorf("remember fact: %w", err)
 		}
