@@ -293,7 +293,7 @@ func TestSourcesIngestsCreatedDocumentsAfterStoringThem(t *testing.T) {
 	}
 }
 
-func TestSourcesIngestsUpdatesWithThePassagesTheyAdded(t *testing.T) {
+func TestSourcesIngestsEveryUpdateWithThePassagesItAdded(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -313,18 +313,14 @@ func TestSourcesIngestsUpdatesWithThePassagesTheyAdded(t *testing.T) {
 
 	chunks := chunkIDs(store.documentChunks(edited.ID))
 
-	unchanged, err := sources.Update(ctx, edited.ID, edited.Version, edited.Content)
+	shortened, err := sources.Update(ctx, edited.ID, edited.Version, "alpha\n\ngamma")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := sources.Delete(ctx, unchanged.ID, unchanged.Version); err != nil {
-		t.Fatal(err)
-	}
-
 	ingested := ingestor.ingested()
-	if len(ingested) != 2 || ingested[1].document.Version != edited.Version || !ingested[1].stored {
-		t.Fatalf("ingested = %+v, want the created document and the edit", ingested)
+	if len(ingested) != 3 || ingested[1].document.Version != edited.Version || !ingested[1].stored {
+		t.Fatalf("ingested = %+v, want the created document and both edits", ingested)
 	}
 
 	if !slices.Equal(ingested[1].chunks, chunks) {
@@ -333,6 +329,37 @@ func TestSourcesIngestsUpdatesWithThePassagesTheyAdded(t *testing.T) {
 
 	if added := ingested[1].added; len(added) != 1 || slices.Contains(ingested[0].chunks, added[0]) {
 		t.Fatalf("ingested added chunks = %q, want only the passage the edit added", added)
+	}
+
+	if last := ingested[2]; last.document.Version != shortened.Version || !last.stored || len(last.chunks) != 2 || len(last.added) != 0 {
+		t.Fatalf("ingested shortened document = %+v, want its chunks without added passages", last)
+	}
+}
+
+func TestSourcesIngestsDeletedDocumentsWithoutChunks(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+	ingestor := newRecordingIngestor(store, nil)
+	sources := newSources(store, source.WithIngestor(ingestor, failOnError(t)))
+
+	document, err := sources.Create(ctx, "project", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sources.Delete(ctx, document.ID, document.Version+1); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("Delete(stale version) error = %v, want ErrConflict", err)
+	}
+
+	if err := sources.Delete(ctx, document.ID, document.Version); err != nil {
+		t.Fatal(err)
+	}
+
+	ingested := ingestor.ingested()
+	if len(ingested) != 2 || !reflect.DeepEqual(ingested[1].document, document) || ingested[1].stored || len(ingested[1].chunks) != 0 || len(ingested[1].added) != 0 {
+		t.Fatalf("ingested = %+v, want the deleted document without chunks after its deletion", ingested)
 	}
 }
 
@@ -355,6 +382,10 @@ func TestSourcesReportsIngestErrorsWithoutFailingWrites(t *testing.T) {
 
 	if _, err := sources.Get(t.Context(), document.ID); err != nil || len(reported) != 1 || !errors.Is(reported[0], failure) {
 		t.Fatalf("Get() error = %v, reported = %v, want the stored document and one ingest error", err, reported)
+	}
+
+	if err := sources.Delete(t.Context(), document.ID, document.Version); err != nil || len(reported) != 2 || !errors.Is(reported[1], failure) {
+		t.Fatalf("Delete() error = %v, reported = %v, want the deletion and a second ingest error", err, reported)
 	}
 }
 

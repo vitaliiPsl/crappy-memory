@@ -7,8 +7,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"github.com/vitaliipsl/crappy-memory/source"
 )
+
+type fact struct {
+	content string
+	quotes  []string
+}
 
 const extractionInstructions = `You extract durable knowledge from source passages for an AI agent's long-term memory.
 
@@ -25,26 +32,31 @@ Write facts as plain sentences, without passage numbers or citations.
 Skip greetings, filler, speculation, and details that only matter inside these passages.
 Return an empty list when nothing is worth remembering.`
 
-var extractionSchema = json.RawMessage(`{
-	"type": "object",
-	"properties": {
-		"facts": {
-			"type": "array",
-			"items": {
-				"type": "object",
-				"properties": {
-					"content": {"type": "string"},
-					"quotes": {"type": "array", "items": {"type": "string"}}
-				},
-				"required": ["content", "quotes"]
-			}
-		}
-	},
-	"required": ["facts"]
-}`)
+type extractionResult struct {
+	Facts []extractedFact `json:"facts" jsonschema:"Durable facts stated by the new passages"`
+}
 
-func (i *Ingestor) extract(ctx context.Context, document source.Document, passages, window []source.Chunk) ([]fact, error) {
-	request, err := extractionPrompt(document, passages, window)
+type extractedFact struct {
+	Content string   `json:"content" jsonschema:"A self-contained statement of one coherent fact"`
+	Quotes  []string `json:"quotes" jsonschema:"Verbatim sentences from the passages supporting the fact"`
+}
+
+var extractionSchema = func() json.RawMessage {
+	schema, err := jsonschema.For[extractionResult](nil)
+	if err != nil {
+		panic(fmt.Errorf("generate extraction schema: %w", err))
+	}
+
+	data, err := json.Marshal(schema)
+	if err != nil {
+		panic(fmt.Errorf("marshal extraction schema: %w", err))
+	}
+
+	return data
+}()
+
+func (i *Ingestor) extractFacts(ctx context.Context, document source.Document, passages, added []source.Chunk) ([]fact, error) {
+	request, err := extractionPrompt(document, passages, added)
 	if err != nil {
 		return nil, err
 	}
@@ -54,28 +66,32 @@ func (i *Ingestor) extract(ctx context.Context, document source.Document, passag
 		return nil, fmt.Errorf("extract facts: %w", err)
 	}
 
-	var result struct {
-		Facts []struct {
-			Content string   `json:"content"`
-			Quotes  []string `json:"quotes"`
-		} `json:"facts"`
-	}
+	var result extractionResult
 	if err := json.Unmarshal([]byte(response), &result); err != nil {
 		return nil, fmt.Errorf("decode extracted facts: %w", err)
 	}
 
 	facts := make([]fact, 0, len(result.Facts))
 	for _, extracted := range result.Facts {
-		quotes, quotesWindow := verified(passages, window, extracted.Quotes)
-		if strings.TrimSpace(extracted.Content) != "" && quotesWindow {
-			facts = append(facts, fact{content: extracted.Content, quotes: quotes})
+		if strings.TrimSpace(extracted.Content) == "" {
+			continue
 		}
+
+		quotes, hasNewQuote := verifyQuotes(passages, added, extracted.Quotes)
+		if !hasNewQuote {
+			continue
+		}
+
+		facts = append(facts, fact{
+			content: extracted.Content,
+			quotes:  quotes,
+		})
 	}
 
 	return facts, nil
 }
 
-func extractionPrompt(document source.Document, passages, window []source.Chunk) (string, error) {
+func extractionPrompt(document source.Document, passages, added []source.Chunk) (string, error) {
 	var builder strings.Builder
 
 	if len(document.Metadata) > 0 {
@@ -91,7 +107,7 @@ func extractionPrompt(document source.Document, passages, window []source.Chunk)
 
 	for position, chunk := range passages {
 		label := "CONTEXT"
-		if slices.Contains(window, chunk) {
+		if slices.Contains(added, chunk) {
 			label = "NEW"
 		}
 
@@ -101,30 +117,34 @@ func extractionPrompt(document source.Document, passages, window []source.Chunk)
 	return builder.String(), nil
 }
 
-func verified(passages, window []source.Chunk, quotes []string) ([]string, bool) {
+func verifyQuotes(passages, added []source.Chunk, quotes []string) ([]string, bool) {
 	var (
-		found        []string
-		quotesWindow bool
+		found       []string
+		hasNewQuote bool
 	)
 
 	for _, quote := range quotes {
-		if slices.Contains(found, quote) || !slices.ContainsFunc(passages, func(chunk source.Chunk) bool { return contains(chunk.Content, quote) }) {
+		if slices.Contains(found, quote) || !chunksContain(passages, quote) {
 			continue
 		}
 
 		found = append(found, quote)
-		quotesWindow = quotesWindow || slices.ContainsFunc(window, func(chunk source.Chunk) bool { return contains(chunk.Content, quote) })
+		hasNewQuote = hasNewQuote || chunksContain(added, quote)
 	}
 
-	return found, quotesWindow
+	return found, hasNewQuote
 }
 
-func contains(text, quote string) bool {
-	quote = normalize(quote)
-
-	return quote != "" && strings.Contains(normalize(text), quote)
+func chunksContain(chunks []source.Chunk, quote string) bool {
+	return slices.ContainsFunc(chunks, func(chunk source.Chunk) bool { return containsQuote(chunk.Content, quote) })
 }
 
-func normalize(text string) string {
+func containsQuote(text, quote string) bool {
+	quote = normalizeForMatching(quote)
+
+	return quote != "" && strings.Contains(normalizeForMatching(text), quote)
+}
+
+func normalizeForMatching(text string) string {
 	return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(text, "`", "")), " "))
 }

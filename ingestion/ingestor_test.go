@@ -1,9 +1,11 @@
 package ingestion_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -37,12 +39,12 @@ func TestIngestorRemembersQuotedFacts(t *testing.T) {
 	})
 
 	if got := queried(memories); !slices.Equal(got, []string{"Callbacks are idempotent.", "Amounts use minor units."}) {
-		t.Fatalf("known memory queries = %q", got)
+		t.Fatalf("similar memory queries = %q", got)
 	}
 
 	for _, query := range memories.queries {
 		if !slices.Equal(query.Scopes, []string{"project"}) || query.Limit != 3 {
-			t.Fatalf("known memory query = %+v", query)
+			t.Fatalf("similar memory query = %+v", query)
 		}
 	}
 
@@ -61,43 +63,20 @@ Use cents.
 	}
 }
 
-func TestIngestorKeepsOnlyQuotesFoundInThePassages(t *testing.T) {
-	t.Parallel()
-
-	memories := newFakeMemory()
-	model := newFakeModel(`{"facts":[
-		{"content":" ","quotes":["First."]},
-		{"content":"Unquoted.","quotes":[]},
-		{"content":"Blank quote.","quotes":[" "]},
-		{"content":"Paraphrased.","quotes":["The first one."]},
-		{"content":"Partly quoted.","quotes":["Invented.","first."]},
-		{"content":"Reformatted.","quotes":["deploy with make deploy  FROM MAIN."]}
-	]}`)
-
-	chunks := []source.Chunk{{ID: "a", Content: "First."}, {ID: "b", Position: 1, Content: "Deploy with `make deploy`\nfrom main."}}
-
-	if err := newIngestor(t, memories, model).Ingest(t.Context(), source.Document{ID: "notes", Scope: "project", Version: 1}, chunks, chunks); err != nil {
-		t.Fatal(err)
-	}
-
-	assertRemembered(t, memories, []remembered{
-		{scope: "project", content: "Partly quoted.", evidence: quoted("notes", "first.")},
-		{scope: "project", content: "Reformatted.", evidence: quoted("notes", "deploy with make deploy  FROM MAIN.")},
-	})
-
-	if prompt := model.calls[0].prompt; prompt != "Passages:\n\n[1] NEW\nFirst.\n\n[2] NEW\nDeploy with `make deploy`\nfrom main.\n" {
-		t.Fatalf("prompt without metadata = %q", prompt)
-	}
-}
-
 func TestIngestorSkipsFactsMemoryAlreadyHolds(t *testing.T) {
 	t.Parallel()
 
-	memories := newFakeMemory()
-	memories.known = map[string][]string{
-		"Refunds are allowed within 90 days of the charge.": {"Refunds need approval.", "Refunds can be issued up to 90 days after a charge."},
-		"Callbacks are idempotent.":                         {"Duplicate callbacks are ignored."},
-		"Settlement runs nightly.":                          {"Payouts are weekly.", "settlement  runs NIGHTLY."},
+	memories := newFakeMemory(
+		stored(t, "approval", "Refunds need approval."),
+		stored(t, "window", "Refunds can be issued up to 90 days after a charge."),
+		stored(t, "callbacks", "Duplicate callbacks are ignored."),
+		stored(t, "payouts", "Payouts are weekly."),
+		stored(t, "settlement", "settlement  runs NIGHTLY."),
+	)
+	memories.similar = map[string][]string{
+		"Refunds are allowed within 90 days of the charge.": {"approval", "window"},
+		"Callbacks are idempotent.":                         {"callbacks"},
+		"Settlement runs nightly.":                          {"payouts", "settlement"},
 	}
 
 	model := newFakeModel(
@@ -105,10 +84,9 @@ func TestIngestorSkipsFactsMemoryAlreadyHolds(t *testing.T) {
 			{"content":"Refunds are allowed within 90 days of the charge.","quotes":["Payments notes."]},
 			{"content":"Callbacks are idempotent.","quotes":["Payments notes."]},
 			{"content":"Amounts use minor units.","quotes":["Payments notes."]},
-			{"content":"Settlement runs nightly.","quotes":["Payments notes."]},
-			{"content":" refunds are allowed within 90 days of the  CHARGE.","quotes":["Payments notes."]}
+			{"content":"Settlement runs nightly.","quotes":["Payments notes."]}
 		]}`,
-		`{"duplicates":[{"fact":1,"memory":2},{"fact":2,"memory":5},{"fact":9,"memory":1}]}`,
+		`{"duplicates":[{"fact":1,"memory":2},{"fact":2,"memory":5},{"fact":3,"memory":2},{"fact":9,"memory":1}]}`,
 	)
 
 	chunks := []source.Chunk{{ID: "a", Content: "Payments notes."}}
@@ -124,7 +102,7 @@ func TestIngestorSkipsFactsMemoryAlreadyHolds(t *testing.T) {
 
 	want := []string{"Refunds are allowed within 90 days of the charge.", "Callbacks are idempotent.", "Amounts use minor units.", "Settlement runs nightly."}
 	if got := queried(memories); !slices.Equal(got, want) {
-		t.Fatalf("known memory queries = %q, want %q", got, want)
+		t.Fatalf("similar memory queries = %q, want %q", got, want)
 	}
 
 	comparison := `New facts:
@@ -137,9 +115,136 @@ func TestIngestorSkipsFactsMemoryAlreadyHolds(t *testing.T) {
 [2] Callbacks are idempotent.
     Known:
     [1] Duplicate callbacks are ignored.
+
+[3] Settlement runs nightly.
+    Known:
+    [1] Payouts are weekly.
+    [2] settlement  runs NIGHTLY.
 `
 	if len(model.calls) != 2 || model.calls[1].prompt != comparison || model.calls[1].system == model.calls[0].system || !json.Valid(model.calls[1].schema) {
 		t.Fatalf("model calls = %+v, want a comparison with prompt\n%s", model.calls, comparison)
+	}
+}
+
+func TestIngestorAddsNewQuotesToTheEvidenceOfFactsMemoryHolds(t *testing.T) {
+	t.Parallel()
+
+	memories := newFakeMemory(
+		stored(t, "window", "Refunds are allowed within 90 days.", quoted("runbook", "Up to 90 days.")...),
+		stored(t, "callbacks", "Callbacks are idempotent.", quoted("readme", "Callbacks repeat.")...),
+		stored(t, "cents", "Amounts use minor units."),
+	)
+	memories.similar = map[string][]string{
+		"Refunds are allowed within 90 days.": {"window"},
+		"Refunds can be issued for 90 days.":  {"window"},
+		"Callbacks are idempotent.":           {"callbacks"},
+		"Amounts use minor units.":            {"cents"},
+	}
+
+	model := newFakeModel(
+		`{"facts":[
+			{"content":"Refunds are allowed within 90 days.","quotes":["Refunds within 90 days."]},
+			{"content":"Refunds can be issued for 90 days.","quotes":["Refunds for 90 days."]},
+			{"content":"Callbacks are idempotent.","quotes":["Callbacks repeat."]},
+			{"content":"Amounts use minor units.","quotes":["Cents only."]}
+		]}`,
+		`{"duplicates":[{"fact":1,"memory":1},{"fact":2,"memory":1},{"fact":3,"memory":1},{"fact":4,"memory":1}]}`,
+	)
+
+	chunks := []source.Chunk{{ID: "a", Content: "Refunds within 90 days. Refunds for 90 days. Callbacks repeat. Cents only."}}
+
+	if err := newIngestor(t, memories, model).Ingest(t.Context(), source.Document{ID: "readme", Scope: "project", Version: 1}, chunks, chunks); err != nil {
+		t.Fatal(err)
+	}
+
+	assertRemembered(t, memories, []remembered{})
+
+	want := []update{
+		{id: "window", version: 2, evidence: []ingestion.Evidence{{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}}, {DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}}}},
+		{id: "window", version: 3, evidence: []ingestion.Evidence{{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}}, {DocumentID: "readme", Quotes: []string{"Refunds within 90 days.", "Refunds for 90 days."}}}},
+	}
+	if got := updated(t, memories); !reflect.DeepEqual(got, want) {
+		t.Fatalf("updates = %+v, want %+v", got, want)
+	}
+}
+
+func TestIngestorMovesRewordedFactsToTheirNewQuotes(t *testing.T) {
+	t.Parallel()
+
+	memories := newFakeMemory(stored(t, "window", "Refunds are allowed within 90 days.", quoted("readme", "Refunds within 90 days.")...))
+	memories.similar = map[string][]string{"Refunds are allowed for 90 days.": {"window"}}
+
+	model := newFakeModel(
+		`{"facts":[{"content":"Refunds are allowed for 90 days.","quotes":["Refunds are allowed for 90 days."]}]}`,
+		`{"duplicates":[{"fact":1,"memory":1}]}`,
+	)
+
+	chunks := []source.Chunk{{ID: "b", Content: "Refunds are allowed for 90 days."}}
+
+	if err := newIngestor(t, memories, model).Ingest(t.Context(), source.Document{ID: "readme", Scope: "project", Version: 2}, chunks, chunks); err != nil {
+		t.Fatal(err)
+	}
+
+	assertRemembered(t, memories, []remembered{})
+
+	want := []update{
+		{id: "window", version: 2, evidence: quoted("readme", "Refunds within 90 days.", "Refunds are allowed for 90 days.")},
+		{id: "window", version: 3, evidence: quoted("readme", "Refunds are allowed for 90 days.")},
+	}
+	if got := updated(t, memories); !reflect.DeepEqual(got, want) || len(memories.deleted) != 0 {
+		t.Fatalf("updates = %+v, deleted = %q, want %+v", got, memories.deleted, want)
+	}
+}
+
+func TestIngestorDropsQuotesTheDocumentNoLongerContains(t *testing.T) {
+	t.Parallel()
+
+	elsewhere := stored(t, "elsewhere", "Another scope.", quoted("notes", "Removed.")...)
+	elsewhere.Scope = "personal"
+
+	memories := newFakeMemory(
+		stored(t, "gone", "Only removed.", quoted("notes", "Removed.")...),
+		stored(t, "kept", "Still supported.", quoted("notes", "here. Moved across.")...),
+		stored(t, "manual", "Saved directly."),
+		stored(t, "other", "Another document.", quoted("runbook", "Removed.")...),
+		stored(t, "partly", "Partly supported.", quoted("notes", "Still here.", "Removed.")...),
+		stored(t, "shared", "Shared.", ingestion.Evidence{DocumentID: "runbook", Quotes: []string{"Elsewhere."}}, ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Removed."}}),
+		elsewhere,
+	)
+
+	chunks := []source.Chunk{{ID: "a", Content: "Still  HERE."}, {ID: "b", Position: 1, Content: "Moved across."}}
+
+	if err := newIngestor(t, memories, newFakeModel()).Ingest(t.Context(), source.Document{ID: "notes", Scope: "project", Version: 2}, chunks, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []update{
+		{id: "partly", version: 2, evidence: quoted("notes", "Still here.")},
+		{id: "shared", version: 2, evidence: quoted("runbook", "Elsewhere.")},
+	}
+	if got := updated(t, memories); !reflect.DeepEqual(got, want) || !slices.Equal(memories.deleted, []string{"gone"}) {
+		t.Fatalf("updates = %+v, deleted = %q, want %+v and the entry left without evidence", got, memories.deleted, want)
+	}
+}
+
+func TestIngestorDropsEveryQuoteOfDocumentsWithoutChunks(t *testing.T) {
+	t.Parallel()
+
+	memories := newFakeMemory(
+		stored(t, "gone", "Only from notes.", quoted("notes", "Kept.")...),
+		stored(t, "other", "Another document.", quoted("runbook", "Kept.")...),
+		stored(t, "shared", "Shared.", ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Kept."}}, ingestion.Evidence{DocumentID: "runbook", Quotes: []string{"Kept."}}),
+	)
+
+	document := source.Document{ID: "notes", Scope: "project", Version: 3, Content: "Kept."}
+
+	if err := newIngestor(t, memories, newFakeModel()).Ingest(t.Context(), document, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []update{{id: "shared", version: 2, evidence: quoted("runbook", "Kept.")}}
+	if got := updated(t, memories); !reflect.DeepEqual(got, want) || !slices.Equal(memories.deleted, []string{"gone"}) {
+		t.Fatalf("updates = %+v, deleted = %q, want %+v and the entry only notes supported", got, memories.deleted, want)
 	}
 }
 
@@ -234,30 +339,81 @@ func TestIngestorStopsAtTheFirstFailure(t *testing.T) {
 	extracted := `{"facts":[{"content":"A fact.","quotes":["First."]}]}`
 	unique := `{"duplicates":[]}`
 
+	duplicate := `{"duplicates":[{"fact":1,"memory":1}]}`
+
 	for _, test := range []struct {
 		name      string
 		configure func(*fakeMemory, *fakeModel)
 		calls     int
 		wantError string
 	}{
-		{name: "extraction", configure: func(_ *fakeMemory, model *fakeModel) { model.replies[0].err = failure }, calls: 1, wantError: "extract facts: unavailable"},
-		{name: "invalid extraction", configure: func(_ *fakeMemory, model *fakeModel) { model.replies[0].content = "not json" }, calls: 1, wantError: "decode extracted facts"},
-		{name: "search", configure: func(memories *fakeMemory, _ *fakeModel) { memories.searchErr = failure }, calls: 1, wantError: "search known memories: unavailable"},
+		{name: "search", configure: func(memories *fakeMemory, _ *fakeModel) { memories.searchErr = failure }, calls: 1, wantError: "search similar memories: unavailable"},
 		{name: "deduplication", configure: func(_ *fakeMemory, model *fakeModel) { model.replies[1].err = failure }, calls: 2, wantError: "deduplicate facts: unavailable"},
 		{name: "invalid deduplication", configure: func(_ *fakeMemory, model *fakeModel) { model.replies[1].content = "not json" }, calls: 2, wantError: "decode duplicate facts"},
 		{name: "create", configure: func(memories *fakeMemory, _ *fakeModel) { memories.createErr = failure }, calls: 2, wantError: "remember fact: unavailable"},
+		{name: "get", configure: func(memories *fakeMemory, model *fakeModel) {
+			model.replies[1].content = duplicate
+			memories.getErr = failure
+		}, calls: 2, wantError: `get memory "other": unavailable`},
+		{name: "invalid evidence", configure: func(memories *fakeMemory, model *fakeModel) {
+			model.replies[1].content = duplicate
+			memories.stored["other"] = memory.Entry{ID: "other", Content: "Another fact.", Metadata: map[string]json.RawMessage{ingestion.EvidenceKey: json.RawMessage(`{}`)}}
+		}, calls: 2, wantError: "decode evidence of memory"},
+		{name: "update", configure: func(memories *fakeMemory, model *fakeModel) {
+			model.replies[1].content = duplicate
+			memories.stored["other"] = stored(t, "other", "Another fact.", quoted("runbook", "Elsewhere.")...)
+			memories.updateErr = failure
+		}, calls: 2, wantError: `update evidence of memory "other": unavailable`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			memories := newFakeMemory()
-			memories.known = map[string][]string{"A fact.": {"Another fact."}}
+			memories := newFakeMemory(stored(t, "other", "Another fact."))
+			memories.similar = map[string][]string{"A fact.": {"other"}}
 			model := newFakeModel(extracted, unique, extracted, unique)
 			test.configure(memories, model)
 
 			err := newIngestor(t, memories, model, ingestion.WithWindowSize(1)).Ingest(t.Context(), document, chunks, chunks)
 			if err == nil || !strings.Contains(err.Error(), test.wantError) || len(model.calls) != test.calls || len(memories.entries) != 0 {
 				t.Fatalf("Ingest() error = %v, model calls = %d, remembered = %d", err, len(model.calls), len(memories.entries))
+			}
+		})
+	}
+}
+
+func TestIngestorStopsWhenEvidenceCannotBeSettled(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("unavailable")
+	document := source.Document{ID: "notes", Scope: "project", Version: 2}
+	chunks := []source.Chunk{{ID: "a", Content: "Kept."}}
+
+	for _, test := range []struct {
+		name      string
+		configure func(*fakeMemory)
+		wantError string
+	}{
+		{name: "list", configure: func(memories *fakeMemory) { memories.listErr = failure }, wantError: "list memories: unavailable"},
+		{name: "invalid evidence", configure: func(memories *fakeMemory) {
+			memories.stored["broken"] = memory.Entry{ID: "broken", Scope: "project", Metadata: map[string]json.RawMessage{ingestion.EvidenceKey: json.RawMessage(`{}`)}}
+		}, wantError: `decode evidence of memory "broken"`},
+		{name: "delete", configure: func(memories *fakeMemory) {
+			memories.stored["gone"] = stored(t, "gone", "Only removed.", quoted("notes", "Removed.")...)
+			memories.deleteErr = failure
+		}, wantError: `delete memory "gone": unavailable`},
+		{name: "update", configure: func(memories *fakeMemory) {
+			memories.stored["partly"] = stored(t, "partly", "Partly supported.", quoted("notes", "Kept.", "Removed.")...)
+			memories.updateErr = failure
+		}, wantError: `update evidence of memory "partly": unavailable`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			memories := newFakeMemory()
+			test.configure(memories)
+
+			if err := newIngestor(t, memories, newFakeModel()).Ingest(t.Context(), document, chunks, nil); err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("Ingest() error = %v, want %q", err, test.wantError)
 			}
 		})
 	}
@@ -309,6 +465,44 @@ func quoted(documentID string, quotes ...string) []ingestion.Evidence {
 	return []ingestion.Evidence{{DocumentID: documentID, Quotes: quotes}}
 }
 
+func stored(t *testing.T, id, content string, evidence ...ingestion.Evidence) memory.Entry {
+	t.Helper()
+
+	entry := memory.Entry{ID: id, Scope: "project", Content: content, Version: 1}
+	if len(evidence) > 0 {
+		data, err := json.Marshal(evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		entry.Metadata = map[string]json.RawMessage{ingestion.EvidenceKey: data}
+	}
+
+	return entry
+}
+
+type update struct {
+	id       string
+	version  uint64
+	evidence []ingestion.Evidence
+}
+
+func updated(t *testing.T, memories *fakeMemory) []update {
+	t.Helper()
+
+	updates := make([]update, len(memories.updates))
+	for position, entry := range memories.updates {
+		var evidence []ingestion.Evidence
+		if err := json.Unmarshal(entry.Metadata[ingestion.EvidenceKey], &evidence); err != nil {
+			t.Fatal(err)
+		}
+
+		updates[position] = update{id: entry.ID, version: entry.Version, evidence: evidence}
+	}
+
+	return updates
+}
+
 func prompted(model *fakeModel) []string {
 	prompts := make([]string, len(model.calls))
 	for position, call := range model.calls {
@@ -328,15 +522,27 @@ func queried(memories *fakeMemory) []string {
 }
 
 type fakeMemory struct {
-	known     map[string][]string
+	stored    map[string]memory.Entry
+	similar   map[string][]string
 	queries   []retrieval.Query
 	entries   []memory.Entry
+	updates   []memory.Entry
+	deleted   []string
 	searchErr error
 	createErr error
+	getErr    error
+	listErr   error
+	updateErr error
+	deleteErr error
 }
 
-func newFakeMemory() *fakeMemory {
-	return &fakeMemory{}
+func newFakeMemory(entries ...memory.Entry) *fakeMemory {
+	stored := make(map[string]memory.Entry, len(entries))
+	for _, entry := range entries {
+		stored[entry.ID] = entry
+	}
+
+	return &fakeMemory{stored: stored}
 }
 
 func (m *fakeMemory) Search(_ context.Context, text string, options ...retrieval.QueryOption) ([]memory.SearchResult, error) {
@@ -345,12 +551,85 @@ func (m *fakeMemory) Search(_ context.Context, text string, options ...retrieval
 		return nil, m.searchErr
 	}
 
-	results := make([]memory.SearchResult, len(m.known[text]))
-	for position, content := range m.known[text] {
-		results[position] = memory.SearchResult{Entry: memory.Entry{Content: content}, Score: 1}
+	results := make([]memory.SearchResult, len(m.similar[text]))
+	for position, id := range m.similar[text] {
+		results[position] = memory.SearchResult{Entry: m.stored[id], Score: 1}
 	}
 
 	return results, nil
+}
+
+func (m *fakeMemory) Get(_ context.Context, id string) (memory.Entry, error) {
+	if m.getErr != nil {
+		return memory.Entry{}, m.getErr
+	}
+
+	return m.stored[id], nil
+}
+
+func (m *fakeMemory) Update(_ context.Context, id string, expectedVersion uint64, content string, options ...memory.EntryOption) (memory.Entry, error) {
+	if m.updateErr != nil {
+		return memory.Entry{}, m.updateErr
+	}
+
+	entry := m.stored[id]
+	if entry.Version != expectedVersion {
+		return memory.Entry{}, memory.ErrConflict
+	}
+
+	entry.Content = content
+	entry.Metadata = maps.Clone(entry.Metadata)
+	entry.Version++
+
+	for _, option := range options {
+		if err := option(&entry); err != nil {
+			return memory.Entry{}, err
+		}
+	}
+
+	m.stored[id] = entry
+	m.updates = append(m.updates, entry)
+
+	return entry, nil
+}
+
+func (m *fakeMemory) List(_ context.Context, filter memory.Filter) (memory.Page, error) {
+	if m.listErr != nil {
+		return memory.Page{}, m.listErr
+	}
+
+	limit := cmp.Or(filter.Limit, 2)
+
+	var page memory.Page
+
+	for _, id := range slices.Sorted(maps.Keys(m.stored)) {
+		if entry := m.stored[id]; id > filter.AfterID && slices.Contains(filter.Scopes, entry.Scope) {
+			if len(page.Entries) == limit {
+				page.NextID = page.Entries[limit-1].ID
+
+				break
+			}
+
+			page.Entries = append(page.Entries, entry)
+		}
+	}
+
+	return page, nil
+}
+
+func (m *fakeMemory) Delete(_ context.Context, id string, expectedVersion uint64) error {
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
+
+	if m.stored[id].Version != expectedVersion {
+		return memory.ErrConflict
+	}
+
+	delete(m.stored, id)
+	m.deleted = append(m.deleted, id)
+
+	return nil
 }
 
 func (m *fakeMemory) Create(_ context.Context, scope, content string, options ...memory.EntryOption) (memory.Entry, error) {

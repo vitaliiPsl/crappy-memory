@@ -7,12 +7,21 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/vitaliipsl/crappy-memory/memory"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
 
-const knownLimit = 3
+const similarLimit = 3
 
-const deduplicationInstructions = `You compare new facts with memories an AI agent already holds, so that each piece of knowledge is stored once.
+type factMatch struct {
+	fact
+	similar     []memory.Entry
+	duplicateOf string
+}
+
+const judgeInstructions = `You compare new facts with memories an AI agent already holds, so that each piece of knowledge is stored once.
 
 Each new fact is listed with the known memories most similar to it. Similar does not mean the same, and most new facts are not duplicates.
 A fact is a duplicate only when one of the known memories listed under it states the same information about the same subject, even in other words.
@@ -22,120 +31,134 @@ When unsure, treat the fact as new.
 For each duplicate, return its fact number and the number of the known memory that already states it.
 Return an empty list when no fact is a duplicate.`
 
-var deduplicationSchema = json.RawMessage(`{
-	"type": "object",
-	"properties": {
-		"duplicates": {
-			"type": "array",
-			"items": {
-				"type": "object",
-				"properties": {
-					"fact": {"type": "integer"},
-					"memory": {"type": "integer"}
-				},
-				"required": ["fact", "memory"]
-			}
-		}
-	},
-	"required": ["duplicates"]
-}`)
+type judgeResult struct {
+	Duplicates []judgedDuplicate `json:"duplicates" jsonschema:"Facts already stated by a listed memory"`
+}
 
-func (i *Ingestor) deduplicate(ctx context.Context, scope string, facts []fact) ([]fact, error) {
-	unique := make([]fact, 0, len(facts))
+type judgedDuplicate struct {
+	Fact   int `json:"fact" jsonschema:"One-based number of the new fact"`
+	Memory int `json:"memory" jsonschema:"One-based number of the matching known memory listed under that fact"`
+}
 
-	for _, extracted := range facts {
-		if slices.ContainsFunc(unique, func(earlier fact) bool { return same(earlier.content, extracted.content) }) {
-			continue
-		}
-
-		results, err := i.memory.Search(ctx, extracted.content, retrieval.WithScopes(scope), retrieval.WithLimit(knownLimit))
-		if err != nil {
-			return nil, fmt.Errorf("search known memories: %w", err)
-		}
-
-		for _, result := range results {
-			extracted.known = append(extracted.known, result.Entry.Content)
-		}
-
-		if !slices.ContainsFunc(extracted.known, func(known string) bool { return same(known, extracted.content) }) {
-			unique = append(unique, extracted)
-		}
+var judgeSchema = func() json.RawMessage {
+	schema, err := jsonschema.For[judgeResult](nil)
+	if err != nil {
+		panic(fmt.Errorf("generate judge schema: %w", err))
 	}
 
-	duplicates, err := i.compare(ctx, unique)
+	data, err := json.Marshal(schema)
 	if err != nil {
+		panic(fmt.Errorf("marshal judge schema: %w", err))
+	}
+
+	return data
+}()
+
+func (i *Ingestor) deduplicateFacts(ctx context.Context, scope string, facts []fact) ([]factMatch, error) {
+	matches := make([]factMatch, 0, len(facts))
+	
+	facts = mergeRepeatedFacts(facts)
+	for _, extracted := range facts {
+		match, err := i.findSimilarMemories(ctx, scope, extracted)
+		if err != nil {
+			return nil, err
+		}
+
+		matches = append(matches, match)
+	}
+
+	if err := i.judgeDuplicates(ctx, matches); err != nil {
 		return nil, err
 	}
 
-	fresh := make([]fact, 0, len(unique))
-	for position, extracted := range unique {
-		if !duplicates[position] {
-			fresh = append(fresh, extracted)
-		}
-	}
-
-	return fresh, nil
+	return matches, nil
 }
 
-func (i *Ingestor) compare(ctx context.Context, facts []fact) (map[int]bool, error) {
-	var compared []int
 
-	for position, extracted := range facts {
-		if len(extracted.known) > 0 {
-			compared = append(compared, position)
+func (i *Ingestor) findSimilarMemories(ctx context.Context, scope string, extracted fact) (factMatch, error) {
+	results, err := i.memory.Search(ctx, extracted.content, retrieval.WithScopes(scope), retrieval.WithLimit(similarLimit))
+	if err != nil {
+		return factMatch{}, fmt.Errorf("search similar memories: %w", err)
+	}
+	
+	match := factMatch{fact: extracted}
+	for _, result := range results {
+		match.similar = append(match.similar, result.Entry)
+	}
+	
+	return match, nil
+}
+
+func (i *Ingestor) judgeDuplicates(ctx context.Context, matches []factMatch) error {
+	var judged []int
+	
+	for position, match := range matches {
+		if len(match.similar) > 0 {
+			judged = append(judged, position)
 		}
 	}
-
-	if len(compared) == 0 {
-		return nil, nil
+	
+	if len(judged) == 0 {
+		return nil
 	}
-
-	response, err := i.model.Generate(ctx, deduplicationInstructions, deduplicationPrompt(facts, compared), deduplicationSchema)
+	
+	response, err := i.model.Generate(ctx, judgeInstructions, judgePrompt(matches, judged), judgeSchema)
 	if err != nil {
-		return nil, fmt.Errorf("deduplicate facts: %w", err)
+		return fmt.Errorf("deduplicate facts: %w", err)
 	}
-
-	var result struct {
-		Duplicates []struct {
-			Fact   int `json:"fact"`
-			Memory int `json:"memory"`
-		} `json:"duplicates"`
-	}
+	
+	var result judgeResult
 	if err := json.Unmarshal([]byte(response), &result); err != nil {
-		return nil, fmt.Errorf("decode duplicate facts: %w", err)
+		return fmt.Errorf("decode duplicate facts: %w", err)
 	}
-
-	duplicates := make(map[int]bool, len(result.Duplicates))
+	
 	for _, duplicate := range result.Duplicates {
-		if duplicate.Fact < 1 || duplicate.Fact > len(compared) {
+		if duplicate.Fact < 1 || duplicate.Fact > len(judged) {
 			continue
 		}
-
-		position := compared[duplicate.Fact-1]
-		if duplicate.Memory >= 1 && duplicate.Memory <= len(facts[position].known) {
-			duplicates[position] = true
+		
+		match := &matches[judged[duplicate.Fact-1]]
+		if duplicate.Memory >= 1 && duplicate.Memory <= len(match.similar) {
+			match.duplicateOf = match.similar[duplicate.Memory-1].ID
 		}
 	}
-
-	return duplicates, nil
+	
+	return nil
 }
 
-func deduplicationPrompt(facts []fact, compared []int) string {
+func judgePrompt(matches []factMatch, judged []int) string {
 	var builder strings.Builder
-
+	
 	builder.WriteString("New facts:\n")
-
-	for number, position := range compared {
-		fmt.Fprintf(&builder, "\n[%d] %s\n    Known:\n", number+1, facts[position].content)
-
-		for index, known := range facts[position].known {
-			fmt.Fprintf(&builder, "    [%d] %s\n", index+1, known)
+	
+	for number, position := range judged {
+		fmt.Fprintf(&builder, "\n[%d] %s\n    Known:\n", number+1, matches[position].content)
+		
+		for index, similar := range matches[position].similar {
+			fmt.Fprintf(&builder, "    [%d] %s\n", index+1, similar.Content)
 		}
 	}
-
+	
 	return builder.String()
 }
 
-func same(a, b string) bool {
-	return strings.EqualFold(strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " "))
+func mergeRepeatedFacts(facts []fact) []fact {
+	merged := make([]fact, 0, len(facts))
+
+	for _, extracted := range facts {
+		earlier := slices.IndexFunc(merged, func(kept fact) bool { return sameContent(kept, extracted) })
+		if earlier < 0 {
+			merged = append(merged, extracted)
+
+			continue
+		}
+
+		merged[earlier].quotes = appendUniqueQuotes(merged[earlier].quotes, extracted.quotes)
+	}
+
+	return merged
+}
+
+func sameContent(a, b fact) bool {
+	return normalizeForMatching(a.content) == normalizeForMatching(b.content)
 }

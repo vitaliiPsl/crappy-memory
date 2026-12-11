@@ -3,6 +3,7 @@ module github.com/vitaliipsl/crappy-memory
 go 1.26.2
 
 require (
+	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
 	modernc.org/sqlite v1.59.0
 )

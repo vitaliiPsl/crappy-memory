@@ -181,7 +181,7 @@ The SQLite store keeps `documents` and `chunks` tables and can share a database 
 
 ## Ingestion
 
-An ingestor turns source passages into memory entries. Configured on `Sources`, it runs after every create and update with the document, all its chunks, and the chunks that write added.
+An ingestor turns source passages into memory entries and keeps them in step with their documents. Configured on `Sources`, it runs after every create, update, and delete with the document, its current chunks, and the chunks that write added. A deleted document has no chunks.
 
 ```go
 model, err := ollama.New("gemma4")
@@ -197,9 +197,11 @@ document, err := sources.Create(ctx, "project:payments", content)
 // memories now holds the facts worth keeping from content
 ```
 
-The default ingestor packs added passages into windows, keeping nearby edits together, and shows the passage before and after each window as context. A window, context included, holds up to 12,000 characters by default. It asks the model for the facts the added passages state, each with the sentences it quotes, and keeps those that quote at least one added passage. Quotes that the passages don't contain are dropped, ignoring case, spacing, and backticks. It then searches memory for each fact, drops exact repeats, and shows the model each remaining fact with its closest entries, in one call per window, to drop the ones memory already holds. Existing entries are never changed. Each entry's `evidence` metadata lists the document ID and the quotes that support it.
+The default ingestor packs added passages into windows, keeping nearby edits together, and shows the passage before and after each window as context. A window, context included, holds up to 12,000 characters by default. It asks the model for the facts the added passages state, each with the sentences it quotes, and keeps those that quote at least one added passage. Quotes that the passages don't contain are dropped, ignoring case, spacing, and backticks. It then searches memory for each fact and, in one call per window, shows the model every fact with matching candidates alongside its closest entries, to find the ones memory already holds. A new fact becomes an entry whose `evidence` metadata lists the document ID and the quotes that support it. A known fact adds its quotes to the existing entry's evidence instead.
 
-Ingestion runs after the write and outside its lock. Failures go to the handler and never undo the write. The memory you pass in needs a retriever. Small models, such as 4B ones, judge duplicates poorly and can drop new facts as already known.
+After learning, the ingestor checks every entry in the document's scope that quotes the document. Quotes its current chunks no longer contain are dropped, so deleting a document drops them all, and an entry left with no quotes from any document is deleted. Entries without evidence, such as ones saved directly, are never changed.
+
+Ingestion runs after the write or delete and outside its lock. Failures go to the handler and never undo it. The memory you pass in needs a retriever. Small models, such as 4B ones, judge duplicates poorly and can drop new facts as already known.
 
 ## Consistency
 

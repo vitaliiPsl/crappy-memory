@@ -115,17 +115,12 @@ func (s *Sources) Update(ctx context.Context, id string, expectedVersion uint64,
 }
 
 func (s *Sources) Delete(ctx context.Context, id string, expectedVersion uint64) error {
-	s.writes.Lock()
-	defer s.writes.Unlock()
-
-	removed, err := s.store.Delete(ctx, id, expectedVersion)
+	document, err := s.delete(ctx, id, expectedVersion)
 	if err != nil {
 		return err
 	}
 
-	for _, chunkID := range removed {
-		s.remove(ctx, chunkID)
-	}
+	s.ingest(ctx, document, nil, nil)
 
 	return nil
 }
@@ -240,6 +235,27 @@ func (s *Sources) update(ctx context.Context, id string, expectedVersion uint64,
 	return document, chunks, s.reindex(ctx, chunks, replaced), nil
 }
 
+func (s *Sources) delete(ctx context.Context, id string, expectedVersion uint64) (Document, error) {
+	s.writes.Lock()
+	defer s.writes.Unlock()
+
+	document, err := s.store.Get(ctx, id)
+	if err != nil {
+		return Document{}, err
+	}
+
+	removed, err := s.store.Delete(ctx, id, expectedVersion)
+	if err != nil {
+		return Document{}, err
+	}
+
+	for _, chunkID := range removed {
+		s.remove(ctx, chunkID)
+	}
+
+	return document, nil
+}
+
 func (s *Sources) chunk(document Document) ([]Chunk, error) {
 	passages, err := s.chunker.Chunk(document.Content)
 	if err != nil {
@@ -274,7 +290,7 @@ func (s *Sources) reindex(ctx context.Context, chunks []Chunk, replaced []string
 }
 
 func (s *Sources) ingest(ctx context.Context, document Document, chunks, added []Chunk) {
-	if s.ingestor == nil || len(added) == 0 {
+	if s.ingestor == nil {
 		return
 	}
 
