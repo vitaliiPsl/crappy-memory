@@ -56,7 +56,7 @@ var judgeSchema = func() json.RawMessage {
 
 func (i *Ingestor) deduplicateFacts(ctx context.Context, scope string, facts []fact) ([]factMatch, error) {
 	matches := make([]factMatch, 0, len(facts))
-	
+
 	facts = mergeRepeatedFacts(facts)
 	for _, extracted := range facts {
 		match, err := i.findSimilarMemories(ctx, scope, extracted)
@@ -74,71 +74,70 @@ func (i *Ingestor) deduplicateFacts(ctx context.Context, scope string, facts []f
 	return matches, nil
 }
 
-
 func (i *Ingestor) findSimilarMemories(ctx context.Context, scope string, extracted fact) (factMatch, error) {
 	results, err := i.memory.Search(ctx, extracted.content, retrieval.WithScopes(scope), retrieval.WithLimit(similarLimit))
 	if err != nil {
 		return factMatch{}, fmt.Errorf("search similar memories: %w", err)
 	}
-	
+
 	match := factMatch{fact: extracted}
 	for _, result := range results {
 		match.similar = append(match.similar, result.Entry)
 	}
-	
+
 	return match, nil
 }
 
 func (i *Ingestor) judgeDuplicates(ctx context.Context, matches []factMatch) error {
 	var judged []int
-	
+
 	for position, match := range matches {
 		if len(match.similar) > 0 {
 			judged = append(judged, position)
 		}
 	}
-	
+
 	if len(judged) == 0 {
 		return nil
 	}
-	
+
 	response, err := i.model.Generate(ctx, judgeInstructions, judgePrompt(matches, judged), judgeSchema)
 	if err != nil {
 		return fmt.Errorf("deduplicate facts: %w", err)
 	}
-	
+
 	var result judgeResult
 	if err := json.Unmarshal([]byte(response), &result); err != nil {
 		return fmt.Errorf("decode duplicate facts: %w", err)
 	}
-	
+
 	for _, duplicate := range result.Duplicates {
 		if duplicate.Fact < 1 || duplicate.Fact > len(judged) {
 			continue
 		}
-		
+
 		match := &matches[judged[duplicate.Fact-1]]
 		if duplicate.Memory >= 1 && duplicate.Memory <= len(match.similar) {
 			match.duplicateOf = match.similar[duplicate.Memory-1].ID
 		}
 	}
-	
+
 	return nil
 }
 
 func judgePrompt(matches []factMatch, judged []int) string {
 	var builder strings.Builder
-	
+
 	builder.WriteString("New facts:\n")
-	
+
 	for number, position := range judged {
 		fmt.Fprintf(&builder, "\n[%d] %s\n    Known:\n", number+1, matches[position].content)
-		
+
 		for index, similar := range matches[position].similar {
 			fmt.Fprintf(&builder, "    [%d] %s\n", index+1, similar.Content)
 		}
 	}
-	
+
 	return builder.String()
 }
 

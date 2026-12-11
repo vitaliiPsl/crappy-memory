@@ -1,0 +1,844 @@
+{
+  "scenarios": [
+    {
+      "id": "payments",
+      "scope": "project:payments",
+      "steps": [
+        {
+          "document": "payments/README.md",
+          "content": "# Payments service\n\nSettlement callbacks are processed with an idempotency key derived from the provider's event ID, because the provider can send the same callback more than once.\n\n## Refunds\n\nRefunds are allowed within 90 days of the original charge.\n\nOlder ones go through the finance team.\n\n## Money\n\nAmounts are stored in minor units, such as cents, never as floating-point numbers.\n\nThanks for reading, and feel free to reach out with questions.\n"
+        },
+        {
+          "document": "payments/README.md",
+          "content": "# Payments service\n\nSettlement callbacks are processed with an idempotency key derived from the provider's event ID, because the provider can send the same callback more than once.\n\n## Refunds\n\nRefunds are allowed within 90 days of the original charge.\n\nOlder ones need approval from the CFO.\n\n## Money\n\nAmounts are stored in minor units, such as cents, never as floating-point numbers.\n\nThanks for reading, and feel free to reach out with questions.\n"
+        },
+        {
+          "document": "payments/runbook.md",
+          "content": "# Payments runbook\n\nIf the provider sends the same settlement callback twice, nothing breaks: processing is keyed on the provider's event ID, so it is only settled once.\n\nCustomers can be refunded for up to 90 days after they were charged.\n\nMerchant payouts run every Monday at 06:00 UTC.\n\nIf a payout batch fails, rerun it with `make payouts-retry`.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "callback-idempotency",
+          "match": [
+            [
+              "callback"
+            ],
+            [
+              "event id"
+            ]
+          ],
+          "quote": "provider's event ID"
+        },
+        {
+          "id": "refund-window",
+          "match": [
+            [
+              "refund"
+            ],
+            [
+              "within 90 days",
+              "up to 90 days",
+              "for 90 days",
+              "90-day"
+            ]
+          ],
+          "quote": "90 days"
+        },
+        {
+          "id": "old-refunds-cfo",
+          "match": [
+            [
+              "refund"
+            ],
+            [
+              "cfo"
+            ]
+          ],
+          "quote": "approval from the CFO"
+        },
+        {
+          "id": "minor-units",
+          "match": [
+            [
+              "minor unit",
+              "cents"
+            ]
+          ],
+          "quote": "stored in minor units"
+        },
+        {
+          "id": "no-floats",
+          "match": [
+            [
+              "float"
+            ]
+          ],
+          "quote": "never as floating-point numbers"
+        },
+        {
+          "id": "payout-schedule",
+          "match": [
+            [
+              "payout"
+            ],
+            [
+              "monday"
+            ]
+          ],
+          "quote": "every Monday at 06:00 UTC"
+        },
+        {
+          "id": "payout-retry",
+          "match": [
+            [
+              "payouts-retry"
+            ]
+          ],
+          "quote": "make payouts-retry"
+        }
+      ],
+      "outdated": [
+        {
+          "id": "old-refunds-finance",
+          "match": [
+            [
+              "refund"
+            ],
+            [
+              "finance"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "preferences",
+      "scope": "personal",
+      "steps": [
+        {
+          "document": "notes/onboarding-call.md",
+          "content": "# Onboarding call notes\n\nHi! Great to meet you today, here is a quick summary.\n\n- Keep answers short and lead with the result.\n- For Go code, write table-driven tests with named cases.\n- Schedule reminders in Europe/Lisbon time.\n- No meetings before 10:00.\n\nHave a lovely weekend!\n"
+        },
+        {
+          "document": "notes/follow-up.md",
+          "content": "# Follow-up\n\nA few more things came up after the call.\n\nReminders should use Lisbon local time, as mentioned before.\n\nPlease avoid suggesting restaurants that cook with peanuts, because of an allergy.\n\nUse British English spelling in written documents.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "concise-answers",
+          "match": [
+            [
+              "short",
+              "concise",
+              "brief"
+            ],
+            [
+              "result"
+            ]
+          ],
+          "quote": "lead with the result"
+        },
+        {
+          "id": "table-driven-tests",
+          "match": [
+            [
+              "table-driven",
+              "table driven"
+            ]
+          ],
+          "quote": "table-driven tests"
+        },
+        {
+          "id": "lisbon-time",
+          "match": [
+            [
+              "lisbon"
+            ]
+          ],
+          "quote": "Lisbon"
+        },
+        {
+          "id": "no-early-meetings",
+          "match": [
+            [
+              "meeting"
+            ],
+            [
+              "10:00",
+              "10 am",
+              "10am",
+              "10 a.m."
+            ]
+          ],
+          "quote": "No meetings before 10:00"
+        },
+        {
+          "id": "peanut-allergy",
+          "match": [
+            [
+              "peanut"
+            ]
+          ],
+          "quote": "peanuts, because of an allergy"
+        },
+        {
+          "id": "british-english",
+          "match": [
+            [
+              "british"
+            ]
+          ],
+          "quote": "British English spelling"
+        }
+      ]
+    },
+    {
+      "id": "deploy",
+      "scope": "project:atlas",
+      "steps": [
+        {
+          "document": "atlas/deploy.md",
+          "content": "# Deploying Atlas\n\nDeploy to staging with `make deploy ENV=staging`.\n\nProduction releases are published by pushing a version tag such as v1.4.0.\n\nThe on-call lead approves every production release.\n\nNever deploy to production on Fridays after 15:00 UTC.\n\nRoll back a bad release with `make rollback VERSION=<previous version>`.\n"
+        },
+        {
+          "document": "atlas/deploy.md",
+          "content": "# Deploying Atlas\n\nDeploy to staging with `./scripts/deploy.sh staging`.\n\nProduction releases are published by pushing a version tag such as v1.4.0.\n\nThe on-call lead approves every production release.\n\nNever deploy to production on Fridays after 12:00 UTC.\n\nRoll back a bad release with `make rollback VERSION=<previous version>`.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "staging-command",
+          "match": [
+            [
+              "deploy.sh"
+            ]
+          ],
+          "quote": "./scripts/deploy.sh staging"
+        },
+        {
+          "id": "release-tag",
+          "match": [
+            [
+              "version tag",
+              "release tag",
+              "v1.4.0"
+            ]
+          ],
+          "quote": "pushing a version tag"
+        },
+        {
+          "id": "release-approval",
+          "match": [
+            [
+              "on-call lead"
+            ]
+          ],
+          "quote": "The on-call lead approves every production release"
+        },
+        {
+          "id": "friday-freeze",
+          "match": [
+            [
+              "friday"
+            ],
+            [
+              "12:00",
+              "noon",
+              "midday",
+              "12 pm"
+            ]
+          ],
+          "quote": "Fridays after 12:00 UTC"
+        },
+        {
+          "id": "rollback",
+          "match": [
+            [
+              "make rollback"
+            ]
+          ],
+          "quote": "make rollback VERSION"
+        }
+      ],
+      "outdated": [
+        {
+          "id": "old-staging-command",
+          "match": [
+            [
+              "make deploy"
+            ]
+          ]
+        },
+        {
+          "id": "old-friday-freeze",
+          "match": [
+            [
+              "friday"
+            ],
+            [
+              "15:00",
+              "3 pm",
+              "3pm"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "incident",
+      "scope": "project:atlas",
+      "steps": [
+        {
+          "document": "atlas/incidents/2026-03-14.md",
+          "content": "# Incident 2026-03-14: queue outage\n\nAtlas stopped accepting jobs for 47 minutes.\n\nThe queue host ran out of disk space because the database's write-ahead log was never checkpointed.\n\nAs a fix, the scheduler now checkpoints the write-ahead log every 5 minutes.\n\nThe on-call engineer is now alerted when disk usage passes 80%.\n\nThanks to everyone who helped during the incident.\n"
+        },
+        {
+          "document": "atlas/architecture.md",
+          "content": "# Atlas architecture\n\nJobs wait in a queue stored in SQLite.\n\nThe scheduler checkpoints the queue database's write-ahead log every 5 minutes.\n\nFailed jobs are retried with exponential backoff, up to 5 attempts.\n\nMetrics are exported for Prometheus on /metrics.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "outage-duration",
+          "match": [
+            [
+              "47 minutes",
+              "47-minute"
+            ]
+          ],
+          "quote": "for 47 minutes"
+        },
+        {
+          "id": "outage-cause",
+          "match": [
+            [
+              "disk"
+            ],
+            [
+              "ran out",
+              "out of",
+              "full",
+              "filled",
+              "exhausted"
+            ]
+          ],
+          "quote": "ran out of disk space"
+        },
+        {
+          "id": "checkpoint-interval",
+          "match": [
+            [
+              "checkpoint"
+            ],
+            [
+              "5 minutes",
+              "five minutes"
+            ]
+          ],
+          "quote": "every 5 minutes"
+        },
+        {
+          "id": "disk-alert",
+          "match": [
+            [
+              "80%",
+              "80 percent"
+            ]
+          ],
+          "quote": "passes 80%"
+        },
+        {
+          "id": "queue-sqlite",
+          "match": [
+            [
+              "sqlite"
+            ]
+          ],
+          "quote": "stored in SQLite"
+        },
+        {
+          "id": "job-retries",
+          "match": [
+            [
+              "retr"
+            ],
+            [
+              "5 attempts",
+              "five attempts",
+              "up to 5",
+              "up to five"
+            ]
+          ],
+          "quote": "up to 5 attempts"
+        },
+        {
+          "id": "metrics-endpoint",
+          "match": [
+            [
+              "/metrics"
+            ]
+          ],
+          "quote": "on /metrics"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "scope": "team:platform",
+      "steps": [
+        {
+          "document": "platform/api-guidelines.md",
+          "content": "# API guidelines\n\nList endpoints use cursor pagination.\n\nA page holds at most 200 items.\n\nErrors are returned as JSON with an `error.code` and an `error.message`.\n\nNew major versions get a new URL prefix, such as /v2.\n\nDeprecated endpoints are removed 90 days after the deprecation notice.\n"
+        },
+        {
+          "document": "platform/review-checklist.md",
+          "content": "# Code review checklist\n\n- Changes to payments or authentication code need two approvals; everything else needs one.\n- Pull requests stay under 400 changed lines.\n- List endpoints paginate with cursors, never with page numbers.\n- Every bug fix comes with a regression test.\n"
+        },
+        {
+          "document": "platform/api-guidelines.md",
+          "content": "# API guidelines\n\nList endpoints use cursor pagination.\n\nA page holds at most 100 items.\n\nErrors are returned as JSON with an `error.code` and an `error.message`.\n\nNew major versions get a new URL prefix, such as /v2.\n\nDeprecated endpoints are removed 90 days after the deprecation notice.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "cursor-pagination",
+          "match": [
+            [
+              "cursor"
+            ]
+          ],
+          "quote": "cursor"
+        },
+        {
+          "id": "page-size",
+          "match": [
+            [
+              "100"
+            ]
+          ],
+          "quote": "at most 100 items"
+        },
+        {
+          "id": "error-format",
+          "match": [
+            [
+              "code"
+            ],
+            [
+              "message"
+            ]
+          ],
+          "quote": "`error.code` and an `error.message`"
+        },
+        {
+          "id": "versioning",
+          "match": [
+            [
+              "/v2",
+              "url prefix"
+            ]
+          ],
+          "quote": "new URL prefix"
+        },
+        {
+          "id": "deprecation-window",
+          "match": [
+            [
+              "deprecat"
+            ],
+            [
+              "90 days",
+              "90-day",
+              "ninety days"
+            ]
+          ],
+          "quote": "90 days after the deprecation notice"
+        },
+        {
+          "id": "review-approvals",
+          "match": [
+            [
+              "two approvals",
+              "2 approvals"
+            ]
+          ],
+          "quote": "need two approvals"
+        },
+        {
+          "id": "pull-request-size",
+          "match": [
+            [
+              "400"
+            ]
+          ],
+          "quote": "under 400 changed lines"
+        },
+        {
+          "id": "regression-tests",
+          "match": [
+            [
+              "regression"
+            ]
+          ],
+          "quote": "regression test"
+        }
+      ],
+      "outdated": [
+        {
+          "id": "old-page-size",
+          "match": [
+            [
+              "200"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "handover",
+      "scope": "team:ops",
+      "steps": [
+        {
+          "document": "ops/handover.md",
+          "content": "# On-call handover\n\nWhile the primary on-call engineer is away, pages go to the secondary rotation.\n\nNightly backups run at 02:00 UTC.\n\nThe staging database is reset every Sunday at midnight.\n"
+        },
+        {
+          "document": "ops/operations.md",
+          "content": "# Operations\n\nNightly backups run at 02:00 UTC.\n\nBackup snapshots are kept for 14 days.\n\nAlerts are posted to the #ops-alerts channel.\n"
+        },
+        {
+          "document": "ops/handover.md",
+          "delete": true
+        }
+      ],
+      "facts": [
+        {
+          "id": "backup-time",
+          "match": [
+            [
+              "backup"
+            ],
+            [
+              "02:00",
+              "2:00",
+              "2 am",
+              "2am"
+            ]
+          ],
+          "quote": "Nightly backups run at 02:00 UTC"
+        },
+        {
+          "id": "snapshot-retention",
+          "match": [
+            [
+              "snapshot",
+              "backup"
+            ],
+            [
+              "14 days",
+              "14-day",
+              "two weeks"
+            ]
+          ],
+          "quote": "kept for 14 days"
+        },
+        {
+          "id": "alerts-channel",
+          "match": [
+            [
+              "ops-alerts"
+            ]
+          ],
+          "quote": "#ops-alerts"
+        }
+      ],
+      "outdated": [
+        {
+          "id": "secondary-rotation",
+          "match": [
+            [
+              "secondary"
+            ]
+          ]
+        },
+        {
+          "id": "staging-reset",
+          "match": [
+            [
+              "staging"
+            ],
+            [
+              "sunday"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reword",
+      "scope": "team:docs",
+      "steps": [
+        {
+          "document": "docs/style.md",
+          "content": "# Writing style\n\nUse sentence case for headings.\n\nWrite dates as YYYY-MM-DD.\n\nPrefer active voice over passive voice.\n\nKeep paragraphs to five sentences or fewer.\n"
+        },
+        {
+          "document": "docs/style.md",
+          "content": "# Writing style\n\nHeadings are written in sentence case.\n\nDates follow the YYYY-MM-DD format.\n\nActive voice is preferred to passive voice.\n\nA paragraph has no more than five sentences.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "heading-case",
+          "match": [
+            [
+              "heading"
+            ],
+            [
+              "sentence case"
+            ]
+          ],
+          "quote": "sentence case"
+        },
+        {
+          "id": "date-format",
+          "match": [
+            [
+              "yyyy-mm-dd"
+            ]
+          ],
+          "quote": "YYYY-MM-DD"
+        },
+        {
+          "id": "active-voice",
+          "match": [
+            [
+              "active voice"
+            ]
+          ],
+          "quote": "passive voice"
+        },
+        {
+          "id": "paragraph-length",
+          "match": [
+            [
+              "paragraph"
+            ],
+            [
+              "five sentences",
+              "5 sentences"
+            ]
+          ],
+          "quote": "five sentences"
+        }
+      ]
+    },
+    {
+      "id": "context-edit",
+      "scope": "project:billing",
+      "steps": [
+        {
+          "document": "billing/refunds.md",
+          "content": "# Refund policy\n\nRefunds are allowed within 90 days of the original charge. The period is counted from the day the payment settled, not from the day the order was placed, so delayed settlements give customers a few extra days.\n\nRefund requests that arrive after that period are exceptions. They need written approval from the CFO, and support should tell the customer that an exception can take up to two weeks to decide.\n\nRefunds always go back to the original payment method, never to store credit.\n"
+        },
+        {
+          "document": "billing/refunds.md",
+          "content": "# Refund policy\n\nRefunds are allowed within 60 days of the original charge. The period is counted from the day the payment settled, not from the day the order was placed, so delayed settlements give customers a few extra days.\n\nRefund requests that arrive after that period are exceptions. They need written approval from the CFO, and support should tell the customer that an exception can take up to two weeks to decide.\n\nRefunds always go back to the original payment method, never to store credit.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "refund-window",
+          "match": [
+            [
+              "refund"
+            ],
+            [
+              "60 days",
+              "60-day"
+            ],
+            [
+              "allowed",
+              "permitted",
+              "within",
+              "up to",
+              "eligible"
+            ]
+          ],
+          "quote": "within 60 days"
+        },
+        {
+          "id": "refund-period-start",
+          "match": [
+            [
+              "settle"
+            ]
+          ],
+          "quote": "the day the payment settled"
+        },
+        {
+          "id": "refund-exception",
+          "match": [
+            [
+              "cfo"
+            ]
+          ],
+          "quote": "written approval from the CFO"
+        },
+        {
+          "id": "exception-decision-time",
+          "match": [
+            [
+              "two weeks",
+              "2 weeks",
+              "14 days"
+            ]
+          ],
+          "quote": "up to two weeks"
+        },
+        {
+          "id": "refund-method",
+          "match": [
+            [
+              "original payment method"
+            ]
+          ],
+          "quote": "original payment method"
+        }
+      ],
+      "outdated": [
+        {
+          "id": "old-refund-window",
+          "match": [
+            [
+              "refund"
+            ],
+            [
+              "90 days",
+              "90-day"
+            ]
+          ]
+        },
+        {
+          "id": "old-refund-exception",
+          "match": [
+            [
+              "cfo"
+            ],
+            [
+              "90 days",
+              "90-day"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "boundary-shift",
+      "scope": "project:mobile",
+      "steps": [
+        {
+          "document": "mobile/releases.md",
+          "content": "# Mobile releases\n\nMobile releases ship every second Wednesday, a cadence the team picked after a long discussion about how long app store reviews usually take.\n\nEach release needs a passing end-to-end suite on both iOS and Android before it is submitted for review.\n\nRelease notes are written by the product manager and checked by support before submission.\n\nFeature flags default to off in production until the owning team turns them on.\n\nA staged rollout continues past 20% of users only while crash-free sessions stay above 99.5%.\n\nHotfixes skip the schedule but still need approval from the mobile lead.\n\nThe minimum supported versions are iOS 16 and Android 10.\n\nStore screenshots are regenerated only for major releases.\n"
+        },
+        {
+          "document": "mobile/releases.md",
+          "content": "# Mobile releases\n\nMobile releases ship every second Wednesday.\n\nEach release needs a passing end-to-end suite on both iOS and Android before it is submitted for review.\n\nRelease notes are written by the product manager and checked by support before submission.\n\nFeature flags default to off in production until the owning team turns them on.\n\nA staged rollout continues past 20% of users only while crash-free sessions stay above 99.5%.\n\nHotfixes skip the schedule but still need approval from the mobile lead.\n\nThe minimum supported versions are iOS 16 and Android 10.\n\nStore screenshots are regenerated only for major releases.\n"
+        }
+      ],
+      "facts": [
+        {
+          "id": "release-cadence",
+          "match": [
+            [
+              "wednesday"
+            ]
+          ],
+          "quote": "every second Wednesday"
+        },
+        {
+          "id": "end-to-end-suite",
+          "match": [
+            [
+              "end-to-end",
+              "e2e"
+            ]
+          ],
+          "quote": "end-to-end suite"
+        },
+        {
+          "id": "release-notes",
+          "match": [
+            [
+              "release notes"
+            ],
+            [
+              "product manager"
+            ]
+          ],
+          "quote": "written by the product manager"
+        },
+        {
+          "id": "feature-flags",
+          "match": [
+            [
+              "feature flag"
+            ],
+            [
+              "off",
+              "disabled"
+            ]
+          ],
+          "quote": "default to off"
+        },
+        {
+          "id": "staged-rollout",
+          "match": [
+            [
+              "99.5"
+            ]
+          ],
+          "quote": "99.5%"
+        },
+        {
+          "id": "hotfix-approval",
+          "match": [
+            [
+              "hotfix"
+            ],
+            [
+              "mobile lead"
+            ]
+          ],
+          "quote": "approval from the mobile lead"
+        },
+        {
+          "id": "minimum-versions",
+          "match": [
+            [
+              "ios 16"
+            ],
+            [
+              "android 10"
+            ]
+          ],
+          "quote": "iOS 16 and Android 10"
+        },
+        {
+          "id": "store-screenshots",
+          "match": [
+            [
+              "screenshot"
+            ],
+            [
+              "major"
+            ]
+          ],
+          "quote": "only for major releases"
+        }
+      ]
+    }
+  ]
+}

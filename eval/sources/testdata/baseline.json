@@ -1,0 +1,1337 @@
+{
+  "dataset_sha256": "15f8f6634199e5eee1a4f91aa2c562a495b9dd9dfdb91f813412ed454b9d441f",
+  "documents": 14,
+  "queries": 40,
+  "chunk_size": 200,
+  "k": 3,
+  "model": "qwen3-embedding:0.6b",
+  "query_prefix": "Instruct: Retrieve a document passage that answers the question.\nQuery: ",
+  "evaluations": [
+    {
+      "mode": "bm25",
+      "recall": 0.9125,
+      "precision": 0.31666666666666676,
+      "mrr": 0.9,
+      "queries": [
+        {
+          "id": "exact-db-path",
+          "retrieved": [
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "default-port",
+          "retrieved": [
+            "atlas-setup:line 9",
+            "atlas-deploy:line 9",
+            "atlas-incident:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "bootstrap",
+          "retrieved": [
+            "atlas-setup:line 17",
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3"
+          ],
+          "recall": 0,
+          "precision": 0,
+          "reciprocal": 0
+        },
+        {
+          "id": "database-locked",
+          "retrieved": [
+            "atlas-setup:line 17",
+            "atlas-setup:line 9",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "staging-deploy",
+          "retrieved": [
+            "atlas-deploy:lines 1-7",
+            "atlas-setup:line 9",
+            "atlas-deploy:lines 11-15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "production-release",
+          "retrieved": [
+            "atlas-deploy:line 9",
+            "atlas-deploy:lines 11-15",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "release-approval",
+          "retrieved": [
+            "atlas-deploy:line 9",
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "friday-deploy",
+          "retrieved": [
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:line 9",
+            "atlas-deploy:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "rollback",
+          "retrieved": [
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:line 9",
+            "atlas-api:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "job-retries",
+          "retrieved": [
+            "atlas-architecture:lines 11-13",
+            "atlas-architecture:lines 1-5",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "idempotent-jobs",
+          "retrieved": [
+            "atlas-architecture:lines 11-13",
+            "atlas-incident:line 15",
+            "atlas-setup:line 17"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "metrics",
+          "retrieved": [
+            "atlas-architecture:line 15",
+            "website-content:lines 7-13"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "log-format",
+          "retrieved": [
+            "atlas-architecture:line 15",
+            "atlas-architecture:lines 7-9",
+            "atlas-deploy:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "outage-cause",
+          "retrieved": [
+            "atlas-setup:lines 1-3",
+            "atlas-incident:lines 1-5",
+            "personal-preferences:lines 1-9"
+          ],
+          "recall": 0,
+          "precision": 0,
+          "reciprocal": 0
+        },
+        {
+          "id": "checkpoint-interval",
+          "retrieved": [
+            "atlas-incident:lines 7-13",
+            "atlas-architecture:lines 7-9",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.6666666666666666,
+          "reciprocal": 1
+        },
+        {
+          "id": "disk-alert",
+          "retrieved": [
+            "atlas-incident:line 15",
+            "atlas-incident:lines 7-13",
+            "atlas-deploy:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "pagination",
+          "retrieved": [
+            "atlas-api:lines 1-7",
+            "atlas-api:lines 13-15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "page-size",
+          "retrieved": [
+            "atlas-api:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "error-format",
+          "retrieved": [
+            "atlas-api:lines 9-11",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "token-rotation",
+          "retrieved": [
+            "atlas-api:line 17",
+            "atlas-setup:lines 11-15",
+            "atlas-api:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "deprecation",
+          "retrieved": [
+            "atlas-api:lines 13-15",
+            "atlas-api:lines 1-7",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "post-location",
+          "retrieved": [
+            "website-content:lines 1-5",
+            "website-content:lines 7-13"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "image-size",
+          "retrieved": [
+            "website-content:lines 7-13",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "website-production",
+          "retrieved": [
+            "website-release:lines 1-5",
+            "website-content:lines 1-5",
+            "website-analytics:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "cdn-cache",
+          "retrieved": [
+            "website-release:lines 7-9",
+            "website-analytics:lines 7-9",
+            "website-release:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "performance-budget",
+          "retrieved": [
+            "website-release:lines 7-9",
+            "website-analytics:lines 7-9",
+            "website-content:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "signup-event",
+          "retrieved": [
+            "website-analytics:line 5",
+            "website-content:lines 7-13"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "consent-banner",
+          "retrieved": [
+            "website-analytics:lines 1-3",
+            "website-analytics:line 5",
+            "website-release:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "analytics-retention",
+          "retrieved": [
+            "website-analytics:lines 7-9",
+            "website-analytics:lines 1-3",
+            "website-analytics:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "page-acknowledgement",
+          "retrieved": [
+            "handbook-on-call:line 5",
+            "handbook-code-review:lines 1-5",
+            "handbook-on-call:line 7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "on-call-handover",
+          "retrieved": [
+            "handbook-on-call:lines 1-3",
+            "handbook-travel:lines 1-7",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "auth-approvals",
+          "retrieved": [
+            "handbook-code-review:lines 1-5",
+            "handbook-code-review:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "pull-request-size",
+          "retrieved": [
+            "handbook-code-review:lines 7-9",
+            "handbook-on-call:line 5",
+            "handbook-on-call:line 7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "travel-receipts",
+          "retrieved": [
+            "handbook-travel:lines 1-7",
+            "handbook-travel:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 0.5
+        },
+        {
+          "id": "flight-class",
+          "retrieved": [
+            "handbook-code-review:lines 1-5",
+            "handbook-travel:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 0.5
+        },
+        {
+          "id": "allergy",
+          "retrieved": [],
+          "recall": 0,
+          "precision": 0,
+          "reciprocal": 0
+        },
+        {
+          "id": "physiotherapy",
+          "retrieved": [
+            "personal-health:lines 1-7",
+            "personal-kyoto:lines 7-11",
+            "personal-kyoto:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "reminder-timezone",
+          "retrieved": [
+            "personal-preferences:lines 1-9",
+            "personal-preferences:line 11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "trip-budget",
+          "retrieved": [
+            "personal-kyoto:lines 7-11",
+            "personal-kyoto:lines 1-5",
+            "personal-health:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "writing-style",
+          "retrieved": [
+            "personal-preferences:line 11"
+          ],
+          "recall": 0.5,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        }
+      ]
+    },
+    {
+      "mode": "vector",
+      "recall": 0.95,
+      "precision": 0.3333333333333334,
+      "mrr": 0.9375,
+      "queries": [
+        {
+          "id": "exact-db-path",
+          "retrieved": [
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3",
+            "atlas-setup:line 17"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "default-port",
+          "retrieved": [
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "bootstrap",
+          "retrieved": [
+            "atlas-setup:lines 1-3",
+            "atlas-setup:line 9",
+            "atlas-setup:line 17"
+          ],
+          "recall": 0,
+          "precision": 0,
+          "reciprocal": 0
+        },
+        {
+          "id": "database-locked",
+          "retrieved": [
+            "atlas-setup:line 17",
+            "atlas-setup:lines 1-3",
+            "atlas-setup:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "staging-deploy",
+          "retrieved": [
+            "atlas-deploy:lines 1-7",
+            "atlas-setup:lines 1-3",
+            "atlas-setup:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "production-release",
+          "retrieved": [
+            "atlas-setup:lines 1-3",
+            "atlas-deploy:line 9",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 0.5
+        },
+        {
+          "id": "release-approval",
+          "retrieved": [
+            "atlas-deploy:line 9",
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "friday-deploy",
+          "retrieved": [
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:line 9",
+            "atlas-incident:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "rollback",
+          "retrieved": [
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:line 9",
+            "atlas-setup:lines 11-15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "job-retries",
+          "retrieved": [
+            "atlas-architecture:lines 11-13",
+            "atlas-incident:lines 1-5",
+            "atlas-architecture:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "idempotent-jobs",
+          "retrieved": [
+            "atlas-architecture:lines 11-13",
+            "atlas-architecture:lines 7-9",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "metrics",
+          "retrieved": [
+            "atlas-architecture:line 15",
+            "atlas-api:lines 13-15",
+            "atlas-architecture:lines 11-13"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "log-format",
+          "retrieved": [
+            "atlas-architecture:line 15",
+            "atlas-incident:lines 7-13",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "outage-cause",
+          "retrieved": [
+            "atlas-incident:lines 1-5",
+            "atlas-setup:lines 1-3",
+            "atlas-setup:line 17"
+          ],
+          "recall": 0,
+          "precision": 0,
+          "reciprocal": 0
+        },
+        {
+          "id": "checkpoint-interval",
+          "retrieved": [
+            "atlas-incident:lines 7-13",
+            "atlas-architecture:lines 7-9",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.6666666666666666,
+          "reciprocal": 1
+        },
+        {
+          "id": "disk-alert",
+          "retrieved": [
+            "atlas-incident:line 15",
+            "atlas-incident:lines 7-13",
+            "atlas-incident:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "pagination",
+          "retrieved": [
+            "atlas-api:lines 1-7",
+            "atlas-api:lines 13-15",
+            "atlas-api:lines 9-11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "page-size",
+          "retrieved": [
+            "atlas-api:lines 1-7",
+            "atlas-incident:line 15",
+            "atlas-api:lines 9-11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "error-format",
+          "retrieved": [
+            "atlas-api:lines 9-11",
+            "atlas-api:lines 1-7",
+            "atlas-api:lines 13-15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "token-rotation",
+          "retrieved": [
+            "atlas-api:line 17",
+            "atlas-api:lines 13-15",
+            "atlas-deploy:lines 11-15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "deprecation",
+          "retrieved": [
+            "atlas-api:lines 13-15",
+            "atlas-api:lines 1-7",
+            "atlas-api:lines 9-11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "post-location",
+          "retrieved": [
+            "website-content:lines 1-5",
+            "website-analytics:lines 7-9",
+            "website-release:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "image-size",
+          "retrieved": [
+            "website-content:lines 7-13",
+            "personal-health:line 9",
+            "handbook-code-review:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "website-production",
+          "retrieved": [
+            "website-release:lines 1-5",
+            "website-release:lines 7-9",
+            "website-analytics:lines 1-3"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "cdn-cache",
+          "retrieved": [
+            "website-release:lines 7-9",
+            "website-analytics:lines 1-3",
+            "website-analytics:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "performance-budget",
+          "retrieved": [
+            "website-release:lines 7-9",
+            "website-analytics:lines 1-3",
+            "website-content:lines 7-13"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "signup-event",
+          "retrieved": [
+            "website-analytics:line 5",
+            "handbook-travel:line 9",
+            "website-analytics:lines 1-3"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "consent-banner",
+          "retrieved": [
+            "website-analytics:lines 1-3",
+            "website-analytics:line 5",
+            "website-release:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "analytics-retention",
+          "retrieved": [
+            "website-analytics:lines 7-9",
+            "website-analytics:lines 1-3",
+            "website-release:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "page-acknowledgement",
+          "retrieved": [
+            "handbook-on-call:line 5",
+            "handbook-travel:line 9",
+            "handbook-code-review:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "on-call-handover",
+          "retrieved": [
+            "handbook-on-call:lines 1-3",
+            "handbook-on-call:line 7",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "auth-approvals",
+          "retrieved": [
+            "handbook-code-review:lines 1-5",
+            "handbook-on-call:line 5",
+            "handbook-code-review:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "pull-request-size",
+          "retrieved": [
+            "handbook-code-review:lines 7-9",
+            "handbook-code-review:lines 1-5",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "travel-receipts",
+          "retrieved": [
+            "handbook-travel:line 9",
+            "handbook-travel:lines 1-7",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "flight-class",
+          "retrieved": [
+            "handbook-travel:lines 1-7",
+            "handbook-on-call:line 5",
+            "handbook-travel:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "allergy",
+          "retrieved": [
+            "personal-health:lines 1-7",
+            "personal-health:line 9",
+            "personal-preferences:line 11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "physiotherapy",
+          "retrieved": [
+            "personal-health:lines 1-7",
+            "personal-health:line 9",
+            "personal-preferences:lines 1-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "reminder-timezone",
+          "retrieved": [
+            "personal-preferences:lines 1-9",
+            "personal-health:lines 1-7",
+            "personal-preferences:line 11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "trip-budget",
+          "retrieved": [
+            "personal-kyoto:lines 7-11",
+            "personal-kyoto:lines 1-5",
+            "personal-preferences:lines 1-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "writing-style",
+          "retrieved": [
+            "personal-preferences:line 11",
+            "personal-preferences:lines 1-9",
+            "personal-kyoto:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.6666666666666666,
+          "reciprocal": 1
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "recall": 0.95,
+      "precision": 0.3333333333333334,
+      "mrr": 0.9375,
+      "queries": [
+        {
+          "id": "exact-db-path",
+          "retrieved": [
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "default-port",
+          "retrieved": [
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3",
+            "atlas-incident:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "bootstrap",
+          "retrieved": [
+            "atlas-setup:lines 1-3",
+            "atlas-setup:line 17",
+            "atlas-setup:line 9"
+          ],
+          "recall": 0,
+          "precision": 0,
+          "reciprocal": 0
+        },
+        {
+          "id": "database-locked",
+          "retrieved": [
+            "atlas-setup:line 17",
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "staging-deploy",
+          "retrieved": [
+            "atlas-deploy:lines 1-7",
+            "atlas-setup:line 9",
+            "atlas-setup:lines 1-3"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "production-release",
+          "retrieved": [
+            "atlas-deploy:line 9",
+            "atlas-setup:lines 1-3",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "release-approval",
+          "retrieved": [
+            "atlas-deploy:line 9",
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "friday-deploy",
+          "retrieved": [
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:line 9",
+            "atlas-deploy:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "rollback",
+          "retrieved": [
+            "atlas-deploy:lines 11-15",
+            "atlas-deploy:line 9",
+            "atlas-architecture:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "job-retries",
+          "retrieved": [
+            "atlas-architecture:lines 11-13",
+            "atlas-architecture:lines 1-5",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "idempotent-jobs",
+          "retrieved": [
+            "atlas-architecture:lines 11-13",
+            "atlas-incident:line 15",
+            "atlas-architecture:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "metrics",
+          "retrieved": [
+            "atlas-architecture:line 15",
+            "website-content:lines 7-13",
+            "atlas-api:lines 13-15"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "log-format",
+          "retrieved": [
+            "atlas-architecture:line 15",
+            "atlas-deploy:line 9",
+            "atlas-architecture:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "outage-cause",
+          "retrieved": [
+            "atlas-setup:lines 1-3",
+            "atlas-incident:lines 1-5",
+            "atlas-setup:line 9"
+          ],
+          "recall": 0,
+          "precision": 0,
+          "reciprocal": 0
+        },
+        {
+          "id": "checkpoint-interval",
+          "retrieved": [
+            "atlas-incident:lines 7-13",
+            "atlas-architecture:lines 7-9",
+            "atlas-incident:line 15"
+          ],
+          "recall": 1,
+          "precision": 0.6666666666666666,
+          "reciprocal": 1
+        },
+        {
+          "id": "disk-alert",
+          "retrieved": [
+            "atlas-incident:line 15",
+            "atlas-incident:lines 7-13",
+            "atlas-deploy:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "pagination",
+          "retrieved": [
+            "atlas-api:lines 1-7",
+            "atlas-api:lines 13-15",
+            "atlas-api:lines 9-11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "page-size",
+          "retrieved": [
+            "atlas-api:lines 1-7",
+            "atlas-incident:line 15",
+            "atlas-api:lines 9-11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "error-format",
+          "retrieved": [
+            "atlas-api:lines 9-11",
+            "atlas-architecture:lines 1-5",
+            "atlas-api:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "token-rotation",
+          "retrieved": [
+            "atlas-api:line 17",
+            "atlas-setup:lines 11-15",
+            "atlas-api:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "deprecation",
+          "retrieved": [
+            "atlas-api:lines 13-15",
+            "atlas-api:lines 1-7",
+            "atlas-api:lines 9-11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "post-location",
+          "retrieved": [
+            "website-content:lines 1-5",
+            "website-content:lines 7-13",
+            "website-analytics:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "image-size",
+          "retrieved": [
+            "website-content:lines 7-13",
+            "handbook-on-call:line 5",
+            "personal-health:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "website-production",
+          "retrieved": [
+            "website-release:lines 1-5",
+            "website-content:lines 1-5",
+            "website-release:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "cdn-cache",
+          "retrieved": [
+            "website-release:lines 7-9",
+            "website-analytics:lines 7-9",
+            "website-release:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "performance-budget",
+          "retrieved": [
+            "website-release:lines 7-9",
+            "website-analytics:lines 7-9",
+            "website-analytics:lines 1-3"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "signup-event",
+          "retrieved": [
+            "website-analytics:line 5",
+            "website-content:lines 7-13",
+            "handbook-travel:line 9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "consent-banner",
+          "retrieved": [
+            "website-analytics:lines 1-3",
+            "website-analytics:line 5",
+            "website-release:lines 7-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "analytics-retention",
+          "retrieved": [
+            "website-analytics:lines 7-9",
+            "website-analytics:lines 1-3",
+            "website-analytics:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "page-acknowledgement",
+          "retrieved": [
+            "handbook-on-call:line 5",
+            "handbook-code-review:lines 1-5",
+            "handbook-on-call:line 7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "on-call-handover",
+          "retrieved": [
+            "handbook-on-call:lines 1-3",
+            "handbook-on-call:line 5",
+            "handbook-travel:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "auth-approvals",
+          "retrieved": [
+            "handbook-code-review:lines 1-5",
+            "handbook-code-review:lines 7-9",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "pull-request-size",
+          "retrieved": [
+            "handbook-code-review:lines 7-9",
+            "handbook-on-call:line 5",
+            "handbook-on-call:line 7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "travel-receipts",
+          "retrieved": [
+            "handbook-travel:lines 1-7",
+            "handbook-travel:line 9",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 0.5
+        },
+        {
+          "id": "flight-class",
+          "retrieved": [
+            "handbook-travel:lines 1-7",
+            "handbook-code-review:lines 1-5",
+            "handbook-on-call:line 5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "allergy",
+          "retrieved": [
+            "personal-health:lines 1-7",
+            "personal-health:line 9",
+            "personal-preferences:line 11"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "physiotherapy",
+          "retrieved": [
+            "personal-health:lines 1-7",
+            "personal-kyoto:lines 7-11",
+            "personal-kyoto:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "reminder-timezone",
+          "retrieved": [
+            "personal-preferences:lines 1-9",
+            "personal-preferences:line 11",
+            "personal-health:lines 1-7"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "trip-budget",
+          "retrieved": [
+            "personal-kyoto:lines 7-11",
+            "personal-kyoto:lines 1-5",
+            "personal-preferences:lines 1-9"
+          ],
+          "recall": 1,
+          "precision": 0.3333333333333333,
+          "reciprocal": 1
+        },
+        {
+          "id": "writing-style",
+          "retrieved": [
+            "personal-preferences:line 11",
+            "personal-preferences:lines 1-9",
+            "personal-kyoto:lines 1-5"
+          ],
+          "recall": 1,
+          "precision": 0.6666666666666666,
+          "reciprocal": 1
+        }
+      ]
+    }
+  ]
+}

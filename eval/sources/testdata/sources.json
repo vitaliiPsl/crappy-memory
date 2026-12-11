@@ -1,0 +1,594 @@
+{
+  "documents": [
+    {
+      "id": "atlas-setup",
+      "scope": "project:atlas",
+      "content": "# Atlas setup\n\nAtlas needs Go 1.26 or newer and a local SQLite installation.\n\nClone the repository and run `make bootstrap`. It installs the code generators and creates the local database under ./var.\n\n## Configuration\n\nAtlas reads its settings from environment variables. ATLAS_DB_PATH points to the queue database and defaults to ./var/atlas.db. ATLAS_PORT sets the HTTP port and defaults to 8080.\n\n## Running locally\n\nStart the API and the workers together with `make dev`. The command reloads the binary when Go files change.\n\n## Troubleshooting\n\nIf startup fails with \"database is locked\", another Atlas process is still running. Stop it with `make stop` and start again.\n"
+    },
+    {
+      "id": "atlas-deploy",
+      "scope": "project:atlas",
+      "content": "# Deploying Atlas\n\n## Staging\n\nDeploy to staging with `make deploy ENV=staging`. Every merge to main also deploys to staging automatically.\n\n## Production\n\nProduction releases are published by pushing a version tag such as v1.4.0. The on-call lead approves every production release before the tag is pushed.\n\nNever deploy to production on Fridays after 15:00 UTC.\n\n## Rollback\n\nRoll back a bad release with `make rollback VERSION=<previous version>`. Rollbacks need no approval.\n"
+    },
+    {
+      "id": "atlas-architecture",
+      "scope": "project:atlas",
+      "content": "# Atlas architecture\n\nAtlas has three parts: an HTTP API that accepts jobs, a scheduler that decides when jobs run, and a pool of workers that executes them.\n\n## Queue\n\nJobs wait in a queue stored in SQLite. The scheduler checkpoints the database's write-ahead log every 5 minutes.\n\n## Retries\n\nFailed jobs are retried with exponential backoff, up to 5 attempts. Every job is idempotent and keyed by its job ID, so a retry never repeats side effects.\n\n## Observability\n\nMetrics are exported for Prometheus on /metrics. Logs are written as JSON lines to standard output.\n"
+    },
+    {
+      "id": "atlas-incident",
+      "scope": "project:atlas",
+      "content": "# Incident 2026-03-14: queue outage\n\nAtlas stopped accepting jobs for 47 minutes on 14 March 2026.\n\n## Cause\n\nThe queue host ran out of disk space because the database's write-ahead log was never checkpointed.\n\n## Fix\n\nThe scheduler now checkpoints the write-ahead log every 5 minutes.\n\n## Follow-up\n\nThe on-call engineer is alerted when disk usage on the queue host passes 80%.\n"
+    },
+    {
+      "id": "atlas-api",
+      "scope": "project:atlas",
+      "content": "# Atlas API conventions\n\n## Pagination\n\nList endpoints use cursor pagination and return a next_cursor field. A page holds at most 200 items.\n\n## Errors\n\nErrors are returned as JSON with an error.code and an error.message.\n\n## Versioning\n\nNew major versions get a new URL prefix, such as /v2. Deprecated endpoints are removed 90 days after the deprecation notice.\n\n## Authentication\n\nClients authenticate with bearer tokens, which are rotated every 30 days.\n"
+    },
+    {
+      "id": "website-content",
+      "scope": "project:website",
+      "content": "# Writing for the website\n\nPosts are written in Markdown and live under content/posts.\n\nEvery post starts with front matter that sets the title, the publication date, and up to three tags.\n\n## Images\n\nImages must be WebP files under 300 KB. Every image needs alt text that describes it.\n\n## Style\n\nHeadings use sentence case. Link text says where the link goes, never \"click here\".\n"
+    },
+    {
+      "id": "website-release",
+      "scope": "project:website",
+      "content": "# Releasing the website\n\nBuild the site with `npm run build`. Every pull request gets its own preview environment.\n\nMerging to main publishes the site to production.\n\nAfter a release that changes styles, purge the CDN cache with `make purge-cdn`.\n\nThe Lighthouse performance score of the home page must stay above 90. A release that drops it below 90 is rolled back.\n"
+    },
+    {
+      "id": "website-analytics",
+      "scope": "project:website",
+      "content": "# Website analytics\n\nThe website uses privacy-friendly analytics without cookies, so no consent banner is needed.\n\nWe track two events: signup_click when someone presses the sign-up button, and newsletter_submit when the newsletter form is sent.\n\nThe marketing team reviews the analytics dashboard on the first Monday of each month.\n\nAnalytics data is kept for 13 months and then deleted.\n"
+    },
+    {
+      "id": "handbook-on-call",
+      "scope": "team:handbook",
+      "content": "# On-call\n\nOn-call rotates weekly. Handover happens every Monday at 10:00 Lisbon time.\n\nA page must be acknowledged within 15 minutes. If the primary does not acknowledge within 30 minutes, the page escalates to the secondary.\n\nAnyone who was paged at night during their week gets a day off afterwards.\n"
+    },
+    {
+      "id": "handbook-code-review",
+      "scope": "team:handbook",
+      "content": "# Code review\n\nChanges to payments or authentication code need two approvals. Everything else needs one.\n\nReviewers respond within one business day.\n\nKeep pull requests under 400 changed lines; split larger changes.\n\nEvery bug fix comes with a regression test.\n"
+    },
+    {
+      "id": "handbook-travel",
+      "scope": "team:handbook",
+      "content": "# Travel policy\n\nBook work trips through the travel desk at least 14 days before departure.\n\nFlights shorter than six hours are booked in economy class.\n\nThe daily allowance for meals is 60 EUR.\n\nSubmit receipts within 30 days of returning.\n"
+    },
+    {
+      "id": "personal-health",
+      "scope": "personal",
+      "content": "# Health notes\n\nI am allergic to peanuts and carry an epinephrine pen.\n\nI prefer working out in the morning, before 8:00.\n\nPhysiotherapy is every second Thursday at 17:30.\n\nBecause of my back, I avoid lifting anything heavier than 20 kg.\n"
+    },
+    {
+      "id": "personal-preferences",
+      "scope": "personal",
+      "content": "# Working preferences\n\nKeep answers short and lead with the result.\n\nWrite Go tests as table-driven tests with named cases.\n\nSchedule reminders in Europe/Lisbon time.\n\nNo meetings before 10:00.\n\nUse British English spelling in written documents.\n"
+    },
+    {
+      "id": "personal-kyoto",
+      "scope": "personal",
+      "content": "# Kyoto trip, April\n\nFlights to Osaka are booked for 3 April, returning 14 April.\n\nThe first five nights are at a ryokan near Gion; the rest of the stay is still open.\n\nWe decided against the national rail pass because we mostly stay in Kyoto.\n\nVisit Fushimi Inari before 7:00 to avoid the crowds.\n\nThe total budget is 2500 EUR, excluding flights.\n"
+    }
+  ],
+  "queries": [
+    {
+      "id": "exact-db-path",
+      "text": "ATLAS_DB_PATH",
+      "scopes": [],
+      "relevant": [
+        {
+          "document": "atlas-setup",
+          "quote": "ATLAS_DB_PATH points to the queue database"
+        }
+      ]
+    },
+    {
+      "id": "default-port",
+      "text": "what port does atlas listen on by default",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-setup",
+          "quote": "defaults to 8080"
+        }
+      ]
+    },
+    {
+      "id": "bootstrap",
+      "text": "how do I set up atlas after cloning it",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-setup",
+          "quote": "make bootstrap"
+        }
+      ]
+    },
+    {
+      "id": "database-locked",
+      "text": "atlas says database is locked on startup",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-setup",
+          "quote": "Stop it with `make stop`"
+        }
+      ]
+    },
+    {
+      "id": "staging-deploy",
+      "text": "how do I deploy atlas to staging",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-deploy",
+          "quote": "make deploy ENV=staging"
+        }
+      ]
+    },
+    {
+      "id": "production-release",
+      "text": "how is a production release of atlas published",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-deploy",
+          "quote": "pushing a version tag"
+        }
+      ]
+    },
+    {
+      "id": "release-approval",
+      "text": "who approves a production release",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-deploy",
+          "quote": "The on-call lead approves every production release"
+        }
+      ]
+    },
+    {
+      "id": "friday-deploy",
+      "text": "can I ship to production on a friday afternoon",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-deploy",
+          "quote": "Fridays after 15:00 UTC"
+        }
+      ]
+    },
+    {
+      "id": "rollback",
+      "text": "undo a bad release",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-deploy",
+          "quote": "make rollback VERSION"
+        }
+      ]
+    },
+    {
+      "id": "job-retries",
+      "text": "what happens when a job keeps failing",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-architecture",
+          "quote": "up to 5 attempts"
+        }
+      ]
+    },
+    {
+      "id": "idempotent-jobs",
+      "text": "is it safe when a job runs twice",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-architecture",
+          "quote": "keyed by its job ID"
+        }
+      ]
+    },
+    {
+      "id": "metrics",
+      "text": "where can prometheus scrape metrics",
+      "scopes": [],
+      "relevant": [
+        {
+          "document": "atlas-architecture",
+          "quote": "on /metrics"
+        }
+      ]
+    },
+    {
+      "id": "log-format",
+      "text": "what format are the logs in",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-architecture",
+          "quote": "JSON lines to standard output"
+        }
+      ]
+    },
+    {
+      "id": "outage-cause",
+      "text": "why did atlas go down in march",
+      "scopes": [],
+      "relevant": [
+        {
+          "document": "atlas-incident",
+          "quote": "ran out of disk space"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-interval",
+      "text": "how often is the write-ahead log checkpointed",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-architecture",
+          "quote": "checkpoints the database's write-ahead log every 5 minutes"
+        },
+        {
+          "document": "atlas-incident",
+          "quote": "checkpoints the write-ahead log every 5 minutes"
+        }
+      ]
+    },
+    {
+      "id": "disk-alert",
+      "text": "when does on-call get alerted about disk space",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-incident",
+          "quote": "passes 80%"
+        }
+      ]
+    },
+    {
+      "id": "pagination",
+      "text": "how do list endpoints paginate",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-api",
+          "quote": "cursor pagination"
+        }
+      ]
+    },
+    {
+      "id": "page-size",
+      "text": "maximum page size",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-api",
+          "quote": "at most 200 items"
+        }
+      ]
+    },
+    {
+      "id": "error-format",
+      "text": "what does an error response look like",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-api",
+          "quote": "error.code and an error.message"
+        }
+      ]
+    },
+    {
+      "id": "token-rotation",
+      "text": "how often are api tokens rotated",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-api",
+          "quote": "rotated every 30 days"
+        }
+      ]
+    },
+    {
+      "id": "deprecation",
+      "text": "when are deprecated endpoints removed",
+      "scopes": [
+        "project:atlas"
+      ],
+      "relevant": [
+        {
+          "document": "atlas-api",
+          "quote": "90 days after the deprecation notice"
+        }
+      ]
+    },
+    {
+      "id": "post-location",
+      "text": "where do blog posts go",
+      "scopes": [
+        "project:website"
+      ],
+      "relevant": [
+        {
+          "document": "website-content",
+          "quote": "content/posts"
+        }
+      ]
+    },
+    {
+      "id": "image-size",
+      "text": "how large can images be",
+      "scopes": [],
+      "relevant": [
+        {
+          "document": "website-content",
+          "quote": "WebP files under 300 KB"
+        }
+      ]
+    },
+    {
+      "id": "website-production",
+      "text": "how does the site get to production",
+      "scopes": [
+        "project:website"
+      ],
+      "relevant": [
+        {
+          "document": "website-release",
+          "quote": "Merging to main publishes the site to production"
+        }
+      ]
+    },
+    {
+      "id": "cdn-cache",
+      "text": "clear the cdn cache",
+      "scopes": [
+        "project:website"
+      ],
+      "relevant": [
+        {
+          "document": "website-release",
+          "quote": "make purge-cdn"
+        }
+      ]
+    },
+    {
+      "id": "performance-budget",
+      "text": "performance budget for the home page",
+      "scopes": [
+        "project:website"
+      ],
+      "relevant": [
+        {
+          "document": "website-release",
+          "quote": "must stay above 90"
+        }
+      ]
+    },
+    {
+      "id": "signup-event",
+      "text": "signup_click",
+      "scopes": [],
+      "relevant": [
+        {
+          "document": "website-analytics",
+          "quote": "signup_click when someone presses the sign-up button"
+        }
+      ]
+    },
+    {
+      "id": "consent-banner",
+      "text": "do we need a cookie consent banner",
+      "scopes": [
+        "project:website"
+      ],
+      "relevant": [
+        {
+          "document": "website-analytics",
+          "quote": "no consent banner is needed"
+        }
+      ]
+    },
+    {
+      "id": "analytics-retention",
+      "text": "how long is analytics data kept",
+      "scopes": [
+        "project:website"
+      ],
+      "relevant": [
+        {
+          "document": "website-analytics",
+          "quote": "kept for 13 months"
+        }
+      ]
+    },
+    {
+      "id": "page-acknowledgement",
+      "text": "how quickly must I respond to a page",
+      "scopes": [
+        "team:handbook"
+      ],
+      "relevant": [
+        {
+          "document": "handbook-on-call",
+          "quote": "acknowledged within 15 minutes"
+        }
+      ]
+    },
+    {
+      "id": "on-call-handover",
+      "text": "when is the on-call handover",
+      "scopes": [
+        "team:handbook"
+      ],
+      "relevant": [
+        {
+          "document": "handbook-on-call",
+          "quote": "every Monday at 10:00 Lisbon time"
+        }
+      ]
+    },
+    {
+      "id": "auth-approvals",
+      "text": "how many approvals do auth changes need",
+      "scopes": [
+        "team:handbook"
+      ],
+      "relevant": [
+        {
+          "document": "handbook-code-review",
+          "quote": "need two approvals"
+        }
+      ]
+    },
+    {
+      "id": "pull-request-size",
+      "text": "how big should a pull request be",
+      "scopes": [
+        "team:handbook"
+      ],
+      "relevant": [
+        {
+          "document": "handbook-code-review",
+          "quote": "under 400 changed lines"
+        }
+      ]
+    },
+    {
+      "id": "travel-receipts",
+      "text": "deadline for travel receipts",
+      "scopes": [
+        "team:handbook"
+      ],
+      "relevant": [
+        {
+          "document": "handbook-travel",
+          "quote": "within 30 days of returning"
+        }
+      ]
+    },
+    {
+      "id": "flight-class",
+      "text": "can I fly business class",
+      "scopes": [
+        "team:handbook"
+      ],
+      "relevant": [
+        {
+          "document": "handbook-travel",
+          "quote": "booked in economy class"
+        }
+      ]
+    },
+    {
+      "id": "allergy",
+      "text": "food allergies",
+      "scopes": [
+        "personal"
+      ],
+      "relevant": [
+        {
+          "document": "personal-health",
+          "quote": "allergic to peanuts"
+        }
+      ]
+    },
+    {
+      "id": "physiotherapy",
+      "text": "when is physio",
+      "scopes": [
+        "personal"
+      ],
+      "relevant": [
+        {
+          "document": "personal-health",
+          "quote": "every second Thursday"
+        }
+      ]
+    },
+    {
+      "id": "reminder-timezone",
+      "text": "which time zone should reminders use",
+      "scopes": [
+        "personal"
+      ],
+      "relevant": [
+        {
+          "document": "personal-preferences",
+          "quote": "Europe/Lisbon"
+        }
+      ]
+    },
+    {
+      "id": "trip-budget",
+      "text": "how much can we spend on the trip",
+      "scopes": [
+        "personal"
+      ],
+      "relevant": [
+        {
+          "document": "personal-kyoto",
+          "quote": "2500 EUR"
+        }
+      ]
+    },
+    {
+      "id": "writing-style",
+      "text": "how should written replies look",
+      "scopes": [
+        "personal"
+      ],
+      "relevant": [
+        {
+          "document": "personal-preferences",
+          "quote": "lead with the result"
+        },
+        {
+          "document": "personal-preferences",
+          "quote": "British English spelling"
+        }
+      ]
+    }
+  ]
+}

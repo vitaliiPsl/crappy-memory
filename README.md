@@ -249,16 +249,18 @@ go run ./examples/05-ingestion
 
 ## Validation
 
-Consumer validation checks persistence, version conflicts, recall, and deletion with JSON and SQLite. Retrieval evaluation measures quality and latency across 100 entries and 40 labeled queries.
+Consumer validation checks persistence, version conflicts, recall, and deletion with JSON and SQLite. The evaluations measure memory search over 100 entries and 40 queries, source search over 14 documents and 40 queries, and ingestion over nine document scenarios.
 
 ```sh
 go run ./eval/consumer
-go run ./eval/retrieval
+go run ./eval/memory
+go run ./eval/sources
+go run ./eval/ingestion -model gemma4
 go test -race ./...
 golangci-lint run
 ```
 
-See the [retrieval evaluation notes](eval/retrieval/README.md) for model configuration, metrics, and recorded results.
+See the [memory](eval/memory/README.md), [sources](eval/sources/README.md), and [ingestion](eval/ingestion/README.md) evaluation notes for model configuration, metrics, and recorded results.
 
 ## License
 
