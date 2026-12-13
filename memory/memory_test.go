@@ -474,6 +474,7 @@ func TestMemoryReportsIndexFailuresWithoutFailingCanonicalWrites(t *testing.T) {
 		},
 	)
 	mem := memory.New(store,
+		memory.WithIndexer(broken, nil),
 		memory.WithIndexer(broken, func(_ context.Context, err error) { failures = append(failures, err) }),
 		memory.WithIndexer(healthy, func(_ context.Context, err error) { t.Error(err) }),
 	)

@@ -116,7 +116,7 @@ func (m *Memory) Delete(ctx context.Context, id string, expectedVersion uint64) 
 	}
 
 	for _, indexer := range m.indexers {
-		if err := indexer.index.Remove(ctx, id); err != nil {
+		if err := indexer.index.Remove(ctx, id); err != nil && indexer.onError != nil {
 			indexer.onError(ctx, fmt.Errorf("remove memory %q from %T: %w", id, indexer.index, err))
 		}
 	}
@@ -191,7 +191,7 @@ func (m *Memory) load(ctx context.Context, candidates []retrieval.Candidate) (ma
 
 func (m *Memory) upsert(ctx context.Context, entry Entry) {
 	for _, indexer := range m.indexers {
-		if err := indexer.index.Upsert(ctx, item(entry)); err != nil {
+		if err := indexer.index.Upsert(ctx, item(entry)); err != nil && indexer.onError != nil {
 			indexer.onError(ctx, fmt.Errorf("index memory %q at version %d in %T: %w", entry.ID, entry.Version, indexer.index, err))
 		}
 	}

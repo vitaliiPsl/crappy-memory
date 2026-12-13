@@ -294,14 +294,14 @@ func (s *Sources) ingest(ctx context.Context, document Document, chunks, added [
 		return
 	}
 
-	if err := s.ingestor.Ingest(ctx, document, chunks, added); err != nil {
+	if err := s.ingestor.Ingest(ctx, document, chunks, added); err != nil && s.onIngestError != nil {
 		s.onIngestError(ctx, fmt.Errorf("ingest source document %q at version %d: %w", document.ID, document.Version, err))
 	}
 }
 
 func (s *Sources) upsert(ctx context.Context, chunk Chunk) {
 	for _, indexer := range s.indexers {
-		if err := indexer.index.Upsert(ctx, item(chunk)); err != nil {
+		if err := indexer.index.Upsert(ctx, item(chunk)); err != nil && indexer.onError != nil {
 			indexer.onError(ctx, fmt.Errorf("index chunk %q of document %q in %T: %w", chunk.ID, chunk.DocumentID, indexer.index, err))
 		}
 	}
@@ -309,7 +309,7 @@ func (s *Sources) upsert(ctx context.Context, chunk Chunk) {
 
 func (s *Sources) remove(ctx context.Context, id string) {
 	for _, indexer := range s.indexers {
-		if err := indexer.index.Remove(ctx, id); err != nil {
+		if err := indexer.index.Remove(ctx, id); err != nil && indexer.onError != nil {
 			indexer.onError(ctx, fmt.Errorf("remove chunk %q from %T: %w", id, indexer.index, err))
 		}
 	}

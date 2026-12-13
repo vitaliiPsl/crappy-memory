@@ -211,7 +211,7 @@ func TestSourcesChunkIDsDependOnDocumentAndRepetition(t *testing.T) {
 	}
 }
 
-func TestSourcesCreateReportsIndexErrorsWithoutFailing(t *testing.T) {
+func TestSourcesReportsIndexErrorsWithoutFailingWrites(t *testing.T) {
 	t.Parallel()
 
 	failure := errors.New("index unavailable")
@@ -221,9 +221,13 @@ func TestSourcesCreateReportsIndexErrorsWithoutFailing(t *testing.T) {
 	var reported []error
 
 	store := newFakeStore()
-	sources := newSources(store, source.WithIndexer(index, func(_ context.Context, err error) {
-		reported = append(reported, err)
-	}))
+	sources := newSources(store,
+		source.WithIndexer(index, nil),
+		source.WithIngestor(newRecordingIngestor(store, failure), nil),
+		source.WithIndexer(index, func(_ context.Context, err error) {
+			reported = append(reported, err)
+		}),
+	)
 
 	document, err := sources.Create(t.Context(), "project", "alpha\n\nbeta")
 	if err != nil {
@@ -232,6 +236,14 @@ func TestSourcesCreateReportsIndexErrorsWithoutFailing(t *testing.T) {
 
 	if len(reported) != 2 || !errors.Is(reported[0], failure) || len(store.documentChunks(document.ID)) != 2 {
 		t.Fatalf("reported = %v, stored = %+v", reported, store.documentChunks(document.ID))
+	}
+
+	if err := sources.Delete(t.Context(), document.ID, document.Version); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(reported) != 4 || !errors.Is(reported[2], failure) || len(store.documentChunks(document.ID)) != 0 {
+		t.Fatalf("after delete, reported = %v, stored = %+v", reported, store.documentChunks(document.ID))
 	}
 }
 
