@@ -152,7 +152,7 @@ func mergeRepeatedFacts(facts []fact) []fact {
 			continue
 		}
 
-		merged[earlier].quotes = appendUniqueQuotes(merged[earlier].quotes, extracted.quotes)
+		merged[earlier].evidence = appendUniqueEvidence(merged[earlier].evidence, extracted.evidence)
 	}
 
 	return merged

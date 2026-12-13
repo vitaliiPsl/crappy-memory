@@ -13,8 +13,8 @@ import (
 )
 
 type fact struct {
-	content string
-	quotes  []string
+	content  string
+	evidence []Evidence
 }
 
 const extractionInstructions = `You extract durable knowledge from source passages for an AI agent's long-term memory.
@@ -26,8 +26,10 @@ Each fact must:
 - state one coherent piece of information
 - be supported by the quotes in its "quotes" field
 
-Quote the sentences that state each fact, copied word for word from the passages.
-Take facts only from NEW passages. CONTEXT passages are there to help you understand them; quote one only when a fact also depends on it.
+Copy the smallest set of sentences that together establish the entire fact, word for word.
+Include any sentence needed to identify the subject or establish a condition, number, or time period.
+Each set must quote at least one NEW passage. Include CONTEXT sentences when the fact depends on them.
+If separate passages independently establish the same fact, return it once per justification, each with its own quotes.
 Write facts as plain sentences, without passage numbers or citations.
 Skip greetings, filler, speculation, and details that only matter inside these passages.
 Return an empty list when nothing is worth remembering.`
@@ -77,14 +79,14 @@ func (i *Ingestor) extractFacts(ctx context.Context, document source.Document, p
 			continue
 		}
 
-		quotes, hasNewQuote := verifyQuotes(passages, added, extracted.Quotes)
-		if !hasNewQuote {
+		quotes, valid := verifyQuotes(passages, added, extracted.Quotes)
+		if !valid {
 			continue
 		}
 
 		facts = append(facts, fact{
-			content: extracted.Content,
-			quotes:  quotes,
+			content:  extracted.Content,
+			evidence: []Evidence{{DocumentID: document.ID, Quotes: quotes}},
 		})
 	}
 
@@ -124,7 +126,11 @@ func verifyQuotes(passages, added []source.Chunk, quotes []string) ([]string, bo
 	)
 
 	for _, quote := range quotes {
-		if slices.Contains(found, quote) || !chunksContain(passages, quote) {
+		if !chunksContain(passages, quote) {
+			return nil, false
+		}
+
+		if slices.Contains(found, quote) {
 			continue
 		}
 

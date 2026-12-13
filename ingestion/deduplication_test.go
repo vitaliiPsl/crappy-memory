@@ -64,7 +64,7 @@ func TestDeduplicationKeepsRemainingSupportAfterRemovingRepeatedPassage(t *testi
 			{"content":"Backups run daily.","quotes":["Backups run every day."]},
 			{"content":"Backups run daily.","quotes":["Daily backups are required."]}
 		]}`,
-		`{"duplicates":[{"fact":1,"memory":1},{"fact":2,"memory":1}]}`,
+		`{"duplicates":[{"fact":1,"memory":1}]}`,
 	)
 	chunks := []source.Chunk{
 		{ID: "a", Content: "Backups run every day."},
@@ -79,6 +79,14 @@ func TestDeduplicationKeepsRemainingSupportAfterRemovingRepeatedPassage(t *testi
 
 	if got := queried(memories); !slices.Equal(got, []string{"Backups run daily."}) {
 		t.Fatalf("similar memory queries = %q, want the repeated fact searched once", got)
+	}
+
+	want := []update{{id: "backup", version: 2, evidence: []ingestion.Evidence{
+		{DocumentID: "notes", Quotes: []string{"Backups run every day."}},
+		{DocumentID: "notes", Quotes: []string{"Daily backups are required."}},
+	}}}
+	if got := updated(t, memories); !reflect.DeepEqual(got, want) {
+		t.Fatalf("updates = %+v, want %+v", got, want)
 	}
 
 	document.Version++
@@ -107,7 +115,8 @@ func TestDeduplicationMergesRepeatedFactsIntoOneEntry(t *testing.T) {
 	memories := newFakeMemory()
 	model := newFakeModel(`{"facts":[
 		{"content":"Backups run daily.","quotes":["Backups run every day."]},
-		{"content":"backups  run DAILY.","quotes":["Daily backups are required.","Backups run every day."]}
+		{"content":"backups  run DAILY.","quotes":["Daily backups are required."]},
+		{"content":"Backups run daily.","quotes":["Backups run every day."]}
 	]}`)
 	chunks := []source.Chunk{
 		{ID: "a", Content: "Backups run every day."},
@@ -119,6 +128,9 @@ func TestDeduplicationMergesRepeatedFactsIntoOneEntry(t *testing.T) {
 	}
 
 	assertRemembered(t, memories, []remembered{
-		{scope: "project", content: "Backups run daily.", evidence: quoted("notes", "Backups run every day.", "Daily backups are required.")},
+		{scope: "project", content: "Backups run daily.", evidence: []ingestion.Evidence{
+			{DocumentID: "notes", Quotes: []string{"Backups run every day."}},
+			{DocumentID: "notes", Quotes: []string{"Daily backups are required."}},
+		}},
 	})
 }

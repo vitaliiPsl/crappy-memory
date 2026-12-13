@@ -22,9 +22,34 @@ const (
 
 const EvidenceKey = "evidence"
 
+// Evidence is one independent justification for a fact. All its quotes are required.
 type Evidence struct {
 	DocumentID string   `json:"document_id"`
 	Quotes     []string `json:"quotes"`
+}
+
+func (e Evidence) sameAs(other Evidence) bool {
+	if e.DocumentID != other.DocumentID || len(e.Quotes) != len(other.Quotes) {
+		return false
+	}
+
+	for _, quote := range e.Quotes {
+		if !slices.Contains(other.Quotes, quote) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (e Evidence) supportedBy(text string) bool {
+	for _, quote := range e.Quotes {
+		if !containsQuote(text, quote) {
+			return false
+		}
+	}
+
+	return len(e.Quotes) > 0
 }
 
 type Memory interface {
@@ -93,22 +118,20 @@ func (i *Ingestor) learn(ctx context.Context, document source.Document, passages
 		return err
 	}
 
-	return i.rememberFacts(ctx, document, matches)
+	return i.rememberFacts(ctx, document.Scope, matches)
 }
 
-func (i *Ingestor) rememberFacts(ctx context.Context, document source.Document, matches []factMatch) error {
+func (i *Ingestor) rememberFacts(ctx context.Context, scope string, matches []factMatch) error {
 	for _, match := range matches {
 		if match.duplicateOf != "" {
-			if err := i.addEvidence(ctx, match.duplicateOf, document.ID, match.quotes); err != nil {
+			if err := i.addEvidence(ctx, match.duplicateOf, match.evidence); err != nil {
 				return err
 			}
 
 			continue
 		}
 
-		if _, err := i.memory.Create(ctx, document.Scope, match.content,
-			memory.WithMetadata(EvidenceKey, []Evidence{{DocumentID: document.ID, Quotes: match.quotes}}),
-		); err != nil {
+		if _, err := i.memory.Create(ctx, scope, match.content, memory.WithMetadata(EvidenceKey, match.evidence)); err != nil {
 			return fmt.Errorf("remember fact: %w", err)
 		}
 	}
@@ -116,7 +139,7 @@ func (i *Ingestor) rememberFacts(ctx context.Context, document source.Document, 
 	return nil
 }
 
-func (i *Ingestor) addEvidence(ctx context.Context, id, documentID string, quotes []string) error {
+func (i *Ingestor) addEvidence(ctx context.Context, id string, added []Evidence) error {
 	entry, err := i.memory.Get(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get memory %q: %w", id, err)
@@ -131,20 +154,12 @@ func (i *Ingestor) addEvidence(ctx context.Context, id, documentID string, quote
 		return nil
 	}
 
-	record := indexOfDocument(evidence, documentID)
-	if record < 0 {
-		evidence = append(evidence, Evidence{DocumentID: documentID})
-		record = len(evidence) - 1
-	}
-
-	merged := appendUniqueQuotes(evidence[record].Quotes, quotes)
-	if len(merged) == len(evidence[record].Quotes) {
+	merged := appendUniqueEvidence(evidence, added)
+	if len(merged) == len(evidence) {
 		return nil
 	}
 
-	evidence[record].Quotes = merged
-
-	return i.updateEvidence(ctx, entry, evidence)
+	return i.updateEvidence(ctx, entry, merged)
 }
 
 func (i *Ingestor) dropStaleEvidence(ctx context.Context, document source.Document, chunks []source.Chunk) error {
@@ -158,7 +173,7 @@ func (i *Ingestor) dropStaleEvidence(ctx context.Context, document source.Docume
 		}
 
 		for _, entry := range page.Entries {
-			if err := i.dropStaleQuotes(ctx, entry, document.ID, text); err != nil {
+			if err := i.revalidateEvidence(ctx, entry, document.ID, text); err != nil {
 				return err
 			}
 		}
@@ -171,30 +186,20 @@ func (i *Ingestor) dropStaleEvidence(ctx context.Context, document source.Docume
 	}
 }
 
-func (i *Ingestor) dropStaleQuotes(ctx context.Context, entry memory.Entry, documentID, text string) error {
+func (i *Ingestor) revalidateEvidence(ctx context.Context, entry memory.Entry, documentID, text string) error {
 	evidence, err := decodeEvidence(entry)
 	if err != nil {
 		return err
 	}
 
-	record := indexOfDocument(evidence, documentID)
-	if record < 0 {
+	remaining := slices.DeleteFunc(evidence, func(support Evidence) bool {
+		return support.DocumentID == documentID && !support.supportedBy(text)
+	})
+	if len(remaining) == len(evidence) {
 		return nil
 	}
 
-	quotes := slices.DeleteFunc(slices.Clone(evidence[record].Quotes), func(quote string) bool {
-		return !containsQuote(text, quote)
-	})
-	if len(quotes) == len(evidence[record].Quotes) {
-		return nil
-	}
-
-	evidence[record].Quotes = quotes
-	evidence = slices.DeleteFunc(evidence, func(support Evidence) bool {
-		return len(support.Quotes) == 0
-	})
-
-	if len(evidence) == 0 {
+	if len(remaining) == 0 {
 		if err := i.memory.Delete(ctx, entry.ID, entry.Version); err != nil {
 			return fmt.Errorf("delete memory %q: %w", entry.ID, err)
 		}
@@ -202,7 +207,7 @@ func (i *Ingestor) dropStaleQuotes(ctx context.Context, entry memory.Entry, docu
 		return nil
 	}
 
-	return i.updateEvidence(ctx, entry, evidence)
+	return i.updateEvidence(ctx, entry, remaining)
 }
 
 func (i *Ingestor) updateEvidence(ctx context.Context, entry memory.Entry, evidence []Evidence) error {
@@ -227,18 +232,14 @@ func decodeEvidence(entry memory.Entry) ([]Evidence, error) {
 	return evidence, nil
 }
 
-func indexOfDocument(evidence []Evidence, documentID string) int {
-	return slices.IndexFunc(evidence, func(support Evidence) bool { return support.DocumentID == documentID })
-}
-
-func appendUniqueQuotes(quotes, added []string) []string {
-	for _, quote := range added {
-		if !slices.Contains(quotes, quote) {
-			quotes = append(quotes, quote)
+func appendUniqueEvidence(evidence, added []Evidence) []Evidence {
+	for _, support := range added {
+		if !slices.ContainsFunc(evidence, support.sameAs) {
+			evidence = append(evidence, support)
 		}
 	}
 
-	return quotes
+	return evidence
 }
 
 func joinContents(chunks []source.Chunk) string {

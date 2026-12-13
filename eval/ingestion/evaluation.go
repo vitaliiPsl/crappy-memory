@@ -282,11 +282,21 @@ func supported(evidence []ingestion.Evidence, contents map[string]string, expect
 
 	for _, support := range evidence {
 		content := normalize(contents[support.DocumentID])
+		matched := false
 
 		for _, quote := range support.Quotes {
-			if quote = normalize(quote); quote != "" && strings.Contains(content, quote) && strings.Contains(quote, expected) {
-				return true
+			quote = normalize(quote)
+			if quote == "" || !strings.Contains(content, quote) {
+				matched = false
+
+				break
 			}
+
+			matched = matched || strings.Contains(quote, expected)
+		}
+
+		if matched {
+			return true
 		}
 	}
 

@@ -161,10 +161,34 @@ func TestIngestorAddsNewQuotesToTheEvidenceOfFactsMemoryHolds(t *testing.T) {
 
 	want := []update{
 		{id: "window", version: 2, evidence: []ingestion.Evidence{{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}}, {DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}}}},
-		{id: "window", version: 3, evidence: []ingestion.Evidence{{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}}, {DocumentID: "readme", Quotes: []string{"Refunds within 90 days.", "Refunds for 90 days."}}}},
+		{id: "window", version: 3, evidence: []ingestion.Evidence{
+			{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}},
+			{DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}},
+			{DocumentID: "readme", Quotes: []string{"Refunds for 90 days."}},
+		}},
 	}
 	if got := updated(t, memories); !reflect.DeepEqual(got, want) {
 		t.Fatalf("updates = %+v, want %+v", got, want)
+	}
+}
+
+func TestIngestorIgnoresRepeatedEvidenceInDifferentQuoteOrder(t *testing.T) {
+	t.Parallel()
+
+	memories := newFakeMemory(stored(t, "db", "Atlas uses PostgreSQL.", quoted("notes", "Atlas handles payments.", "It uses PostgreSQL.")...))
+	memories.similar = map[string][]string{"Atlas uses PostgreSQL.": {"db"}}
+	model := newFakeModel(
+		`{"facts":[{"content":"Atlas uses PostgreSQL.","quotes":["It uses PostgreSQL.","Atlas handles payments."]}]}`,
+		`{"duplicates":[{"fact":1,"memory":1}]}`,
+	)
+	chunks := []source.Chunk{{ID: "a", Content: "Atlas handles payments. It uses PostgreSQL."}}
+
+	if err := newIngestor(t, memories, model).Ingest(t.Context(), source.Document{ID: "notes", Scope: "project"}, chunks, chunks); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(memories.updates) != 0 || len(memories.entries) != 0 || len(memories.deleted) != 0 {
+		t.Fatal("repeated evidence changed memory")
 	}
 }
 
@@ -188,7 +212,10 @@ func TestIngestorMovesRewordedFactsToTheirNewQuotes(t *testing.T) {
 	assertRemembered(t, memories, []remembered{})
 
 	want := []update{
-		{id: "window", version: 2, evidence: quoted("readme", "Refunds within 90 days.", "Refunds are allowed for 90 days.")},
+		{id: "window", version: 2, evidence: []ingestion.Evidence{
+			{DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}},
+			{DocumentID: "readme", Quotes: []string{"Refunds are allowed for 90 days."}},
+		}},
 		{id: "window", version: 3, evidence: quoted("readme", "Refunds are allowed for 90 days.")},
 	}
 	if got := updated(t, memories); !reflect.DeepEqual(got, want) || len(memories.deleted) != 0 {
@@ -196,7 +223,7 @@ func TestIngestorMovesRewordedFactsToTheirNewQuotes(t *testing.T) {
 	}
 }
 
-func TestIngestorDropsQuotesTheDocumentNoLongerContains(t *testing.T) {
+func TestIngestorDropsEvidenceWhenAnyRequiredQuoteDisappears(t *testing.T) {
 	t.Parallel()
 
 	elsewhere := stored(t, "elsewhere", "Another scope.", quoted("notes", "Removed.")...)
@@ -208,7 +235,7 @@ func TestIngestorDropsQuotesTheDocumentNoLongerContains(t *testing.T) {
 		stored(t, "manual", "Saved directly."),
 		stored(t, "other", "Another document.", quoted("runbook", "Removed.")...),
 		stored(t, "partly", "Partly supported.", quoted("notes", "Still here.", "Removed.")...),
-		stored(t, "shared", "Shared.", ingestion.Evidence{DocumentID: "runbook", Quotes: []string{"Elsewhere."}}, ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Removed."}}),
+		stored(t, "shared", "Shared.", ingestion.Evidence{DocumentID: "runbook", Quotes: []string{"Elsewhere."}}, ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Still here.", "Removed."}}),
 		elsewhere,
 	)
 
@@ -219,11 +246,10 @@ func TestIngestorDropsQuotesTheDocumentNoLongerContains(t *testing.T) {
 	}
 
 	want := []update{
-		{id: "partly", version: 2, evidence: quoted("notes", "Still here.")},
 		{id: "shared", version: 2, evidence: quoted("runbook", "Elsewhere.")},
 	}
-	if got := updated(t, memories); !reflect.DeepEqual(got, want) || !slices.Equal(memories.deleted, []string{"gone"}) {
-		t.Fatalf("updates = %+v, deleted = %q, want %+v and the entry left without evidence", got, memories.deleted, want)
+	if got := updated(t, memories); !reflect.DeepEqual(got, want) || !slices.Equal(memories.deleted, []string{"gone", "partly"}) {
+		t.Fatalf("updates = %+v, deleted = %q, want %+v and both entries left without evidence removed", got, memories.deleted, want)
 	}
 }
 
@@ -233,7 +259,10 @@ func TestIngestorDropsEveryQuoteOfDocumentsWithoutChunks(t *testing.T) {
 	memories := newFakeMemory(
 		stored(t, "gone", "Only from notes.", quoted("notes", "Kept.")...),
 		stored(t, "other", "Another document.", quoted("runbook", "Kept.")...),
-		stored(t, "shared", "Shared.", ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Kept."}}, ingestion.Evidence{DocumentID: "runbook", Quotes: []string{"Kept."}}),
+		stored(t, "shared", "Shared.",
+			ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Kept."}},
+			ingestion.Evidence{DocumentID: "runbook", Quotes: []string{"Kept."}},
+			ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Another passage."}}),
 	)
 
 	document := source.Document{ID: "notes", Scope: "project", Version: 3, Content: "Kept."}
@@ -402,7 +431,9 @@ func TestIngestorStopsWhenEvidenceCannotBeSettled(t *testing.T) {
 			memories.deleteErr = failure
 		}, wantError: `delete memory "gone": unavailable`},
 		{name: "update", configure: func(memories *fakeMemory) {
-			memories.stored["partly"] = stored(t, "partly", "Partly supported.", quoted("notes", "Kept.", "Removed.")...)
+			memories.stored["partly"] = stored(t, "partly", "Partly supported.",
+				ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Kept."}},
+				ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Removed."}})
 			memories.updateErr = failure
 		}, wantError: `update evidence of memory "partly": unavailable`},
 	} {

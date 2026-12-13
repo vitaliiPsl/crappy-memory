@@ -25,6 +25,8 @@ func TestExtractionRequiresQuoteFromAddedPassage(t *testing.T) {
 	}{
 		{name: "context only", quotes: []string{contextQuote}},
 		{name: "invented new quote", quotes: []string{contextQuote, "Refund requests are accepted within 60 days."}},
+		{name: "invented context", quotes: []string{newQuote, "Hermes is our payments service."}},
+		{name: "blank context", quotes: []string{newQuote, " "}},
 		{name: "new passage", quotes: []string{newQuote}, wantQuotes: []string{newQuote}},
 		{name: "new and context", quotes: []string{contextQuote, newQuote}, wantQuotes: []string{contextQuote, newQuote}},
 		{name: "repeated quotes", quotes: []string{newQuote, newQuote, contextQuote, contextQuote}, wantQuotes: []string{newQuote, contextQuote}},
@@ -107,7 +109,7 @@ func TestExtractionPropagatesModelAndResponseErrors(t *testing.T) {
 	}
 }
 
-func TestExtractionKeepsOnlyQuotesFoundInPassages(t *testing.T) {
+func TestExtractionRequiresEveryQuoteInPassages(t *testing.T) {
 	t.Parallel()
 
 	memories := newFakeMemory()
@@ -127,7 +129,6 @@ func TestExtractionKeepsOnlyQuotesFoundInPassages(t *testing.T) {
 	}
 
 	assertRemembered(t, memories, []remembered{
-		{scope: "project", content: "Partly quoted.", evidence: quoted("notes", "first.")},
 		{scope: "project", content: "Reformatted.", evidence: quoted("notes", "deploy with make deploy  FROM MAIN.")},
 	})
 

@@ -59,6 +59,58 @@ func TestScore(t *testing.T) {
 	}
 }
 
+func TestSupportedRequiresOneCompleteJustification(t *testing.T) {
+	t.Parallel()
+
+	contents := map[string]string{"notes": "Hermes handles payments. It uses PostgreSQL. Atlas runs on PostgreSQL."}
+
+	evidence := []ingestion.Evidence{{DocumentID: "notes", Quotes: []string{"It uses PostgreSQL.", "Atlas handles payments."}}}
+	if supported(evidence, contents, "PostgreSQL") {
+		t.Fatal("a surviving quote alone counted as complete evidence")
+	}
+
+	evidence = append(evidence, ingestion.Evidence{DocumentID: "notes", Quotes: []string{"Atlas runs on PostgreSQL."}})
+	if !supported(evidence, contents, "PostgreSQL") {
+		t.Fatal("independent evidence was ignored")
+	}
+}
+
+func TestEvaluateScenarioReplacesFactWhenItsContextChanges(t *testing.T) {
+	t.Parallel()
+
+	scenario := scenario{
+		ID:    "context-edit",
+		Scope: "project:billing",
+		Steps: []step{
+			{Document: "refunds.md", Content: "Refunds are allowed within 90 days. The period starts at settlement."},
+			{Document: "refunds.md", Content: "Refunds are allowed within 60 days. The period starts at settlement."},
+		},
+		Facts:    []fact{{ID: "current", Match: [][]string{{"60 days"}, {"settlement"}}, Quote: "60 days"}},
+		Outdated: []fact{{ID: "previous", Match: [][]string{{"90 days"}}}},
+	}
+
+	model := modelFunc(func(prompt string) string {
+		if strings.HasPrefix(prompt, "New facts:") {
+			return `{"duplicates":[]}`
+		}
+
+		if strings.Contains(prompt, "90 days") {
+			return `{"facts":[{"content":"Refunds are allowed within 90 days of settlement.","quotes":["Refunds are allowed within 90 days.","The period starts at settlement."]}]}`
+		}
+
+		return `{"facts":[{"content":"Refunds are allowed within 60 days of settlement.","quotes":["Refunds are allowed within 60 days.","The period starts at settlement."]}]}`
+	})
+
+	result, err := evaluateScenario(t.Context(), scenario, model, nil, 300, ingestion.DefaultWindowSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result.Found != 1 || result.Entries != 1 || result.Outdated != 0 || result.Supported != 1 || result.Calls != 3 {
+		t.Fatalf("evaluation = %+v, want only the 60-day rule after two extractions and one duplicate judgment", result)
+	}
+}
+
 func TestEvaluateScenarioIngestsEveryStep(t *testing.T) {
 	t.Parallel()
 

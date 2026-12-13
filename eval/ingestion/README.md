@@ -39,7 +39,7 @@ Use `-chunk-size` for the chunker (default 300, so documents split into several 
 - **Recall**: expected facts that at least one entry states.
 - **Precision**: entries that state an expected fact, out of all entries.
 - **Duplicates**: entries beyond the first that state the same expected fact.
-- **Evidence**: matches with a quote that a current document still contains and that contains the fact's quote. Quotes from a deleted document, or ones an edit removed, do not count.
+- **Evidence** measures matches with at least one complete evidence record. Its document must still contain every quote, and one quote must include the fact's expected phrase.
 - **Outdated**: entries that still state a fact a later step replaced or removed.
 - **Calls**: model calls for extraction and deduplication.
 
@@ -47,19 +47,17 @@ Tests cover matching, scoring, and scenario runs with a scripted model, and need
 
 ## Baseline
 
-Recorded with `gemma4`, chunks of up to 300 characters, and windows of up to 12,000 characters. The second row adds `qwen3-embedding:0.6b` with the query prefix above.
-
-This baseline predates removal of exact matching shortcuts. Current runs may make additional model calls to judge duplicates.
+Recorded with `gemma4`, chunks of up to 300 characters, and windows of up to 12,000 characters. Earlier runs predate both the removal of exact matching shortcuts and the requirement that every quote in a record remain present. The earlier hybrid run used `qwen3-embedding:0.6b` with the query prefix above.
 
 | Memory search | Recall | Precision | Duplicates | Evidence | Outdated | Calls |
 |---------------|-------:|----------:|-----------:|---------:|---------:|------:|
-| BM25 | 0.962 | 1.000 | 2 | 1.000 | 1 | 31 |
-| BM25 + Qwen with RRF | 0.962 | 1.000 | 1 | 1.000 | 1 | 31 |
+| BM25 | 0.962 | 1.000 | 1 | 1.000 | 0 | 31 |
+| Earlier BM25 | 0.962 | 1.000 | 2 | 1.000 | 1 | 31 |
+| Earlier BM25 + Qwen with RRF | 0.962 | 1.000 | 1 | 1.000 | 1 | 31 |
 
-- Edits and deletes drop the quotes they remove, and entries left without quotes are deleted, so replaced, removed, and deleted facts leave memory. A reworded fact keeps its entry and moves to the new quote.
+- Rewording and changes to chunk boundaries preserved all expected facts without duplicates.
 - `incident` misses the outage duration and cause. The model keeps lasting changes, not events.
-- Quotes survive edits that move chunk boundaries, so every match quotes a current document.
-- In `context-edit`, the model writes "90-day" into the period-start fact from the sentence before but quotes only the period sentence, which the edit keeps. That entry is the one outdated entry and one of the duplicates, next to its 60-day version. The model writes the CFO rule as "outside the standard period", so the edit leaves it true.
-- The duplicates restate a fact with an added detail or a new number, which the judge keeps as new. Vector search finds the restated cursor rule in `api`, so the judge drops it.
+- In `context-edit`, only the 60-day period survived. Earlier runs retained the 90-day rule alongside it. A model can still omit a required sentence, leaving the stored quotes intact when the meaning changes.
+- In `api`, two entries describe cursor pagination. One also explicitly prohibits page numbers.
 
 Review the remembered entries before replacing the baseline. These synthetic scenarios are a development baseline, not a held-out benchmark.
