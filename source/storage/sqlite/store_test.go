@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +55,32 @@ func TestStorePersistsDocumentsWithTheirChunks(t *testing.T) {
 	page, err := reopened.Chunks(ctx, source.ChunkFilter{DocumentIDs: []string{document.ID}})
 	if err != nil || !slices.Equal(page.Chunks, []source.Chunk{chunks[1], chunks[0]}) {
 		t.Fatalf("Chunks() = %+v, %v, want chunks in ID order", page.Chunks, err)
+	}
+}
+
+func TestStoreUpdatePreservesChunksWhenNil(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newStore(t, filepath.Join(t.TempDir(), "sources.db"))
+	document := newDocument("notes", 1, "first")
+	chunks := []source.Chunk{{ID: "a", DocumentID: document.ID, Scope: document.Scope, Content: document.Content}}
+
+	if err := store.Create(ctx, document, chunks); err != nil {
+		t.Fatal(err)
+	}
+
+	document.Metadata = map[string]json.RawMessage{"path": json.RawMessage(`"notes.md"`)}
+	if replaced, err := store.Update(ctx, document, nil, 1); err != nil || len(replaced) != 0 {
+		t.Fatalf("metadata update replaced %v chunks, error = %v", replaced, err)
+	}
+
+	if got, err := store.Get(ctx, document.ID); err != nil || !reflect.DeepEqual(got, document) {
+		t.Fatalf("Get() = %+v, %v, want updated metadata", got, err)
+	}
+
+	if got, err := store.Chunks(ctx, source.ChunkFilter{}); err != nil || !slices.Equal(got.Chunks, chunks) {
+		t.Fatalf("chunks after metadata update = %+v, %v, want %+v", got, err, chunks)
 	}
 }
 
@@ -109,9 +137,18 @@ func TestStoreUpdateReplacesTheWholeChunkSet(t *testing.T) {
 	if err != nil || got.Content != "new" || got.Version != 2 {
 		t.Fatalf("Get() = %+v, %v, want the updated document", got, err)
 	}
+
+	replaced, err = store.Update(ctx, newDocument("doc", 2, "empty"), []source.Chunk{}, 2)
+	if err != nil || !slices.Equal(replaced, []string{"added", "kept"}) {
+		t.Fatalf("Update(empty chunks) = %v, %v, want all previous chunk IDs", replaced, err)
+	}
+
+	if page, err := store.Chunks(ctx, source.ChunkFilter{}); err != nil || len(page.Chunks) != 0 {
+		t.Fatalf("Chunks() = %+v, %v, want no chunks", page, err)
+	}
 }
 
-func TestStoreUpdateChecksVersions(t *testing.T) {
+func TestStoreUpdateChecksExpectedVersion(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -128,10 +165,6 @@ func TestStoreUpdateChecksVersions(t *testing.T) {
 
 	if _, err := store.Update(ctx, newDocument("missing", 2, "new"), nil, 1); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
-	}
-
-	if _, err := store.Update(ctx, newDocument("doc", 1, "new"), nil, 1); err == nil {
-		t.Fatal("Update(non-increasing version) error = nil")
 	}
 
 	duplicate := source.Chunk{ID: "same", DocumentID: "doc", Scope: "project", Content: "new"}
@@ -187,6 +220,49 @@ func TestStoreDeletesDocumentsWithTheirChunks(t *testing.T) {
 	}
 }
 
+func TestStoreDeletesDifferentDocumentsConcurrently(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	db := openDatabase(t, filepath.Join(t.TempDir(), "sources.db"))
+	db.SetMaxOpenConns(8)
+
+	store, err := sqlite.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ids := make(chan string, 100)
+	for n := range cap(ids) {
+		id := fmt.Sprintf("doc-%d", n)
+		chunks := []source.Chunk{{ID: id, DocumentID: id, Content: "notes"}}
+
+		if err := store.Create(ctx, newDocument(id, 1, "notes"), chunks); err != nil {
+			t.Fatal(err)
+		}
+
+		ids <- id
+	}
+
+	close(ids)
+
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			for id := range ids {
+				removed, err := store.Delete(ctx, id, 1)
+				if err != nil || !slices.Equal(removed, []string{id}) {
+					t.Errorf("Delete(%q) = %v, %v", id, removed, err)
+
+					return
+				}
+			}
+		})
+	}
+
+	workers.Wait()
+}
+
 func TestStoreListsFilteredDocumentPages(t *testing.T) {
 	t.Parallel()
 
@@ -211,6 +287,7 @@ func TestStoreListsFilteredDocumentPages(t *testing.T) {
 		{filter: source.Filter{AfterID: "b"}, want: []string{"c", "x' OR 1=1 --"}},
 		{filter: source.Filter{Scopes: []string{"personal"}}, want: []string{"b", "c"}},
 		{filter: source.Filter{IDs: []string{"c", "a", "missing"}}, want: []string{"a", "c"}},
+		{filter: source.Filter{IDs: []string{"c", "a"}, Scopes: []string{"project"}}, want: []string{"a"}},
 		{filter: source.Filter{Scopes: []string{"scope' ?"}}, want: []string{"x' OR 1=1 --"}},
 		{filter: source.Filter{Limit: 4}, want: []string{"a", "b", "c", "x' OR 1=1 --"}},
 	} {

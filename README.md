@@ -181,7 +181,7 @@ The SQLite store keeps `documents` and `chunks` tables and can share a database 
 
 ## Ingestion
 
-An ingestor turns source passages into memory entries and keeps them in step with their documents. Configured on `Sources`, it runs after every create, update, and delete with the document, its current chunks, and the chunks that write added. A deleted document has no chunks.
+An ingestor turns source passages into memory entries. Leave the `ingested_version` metadata key to `Sources`. It uses that value to process only added passages after a successful run and the full document after a missed one.
 
 ```go
 model, err := ollama.New("gemma4")
@@ -193,22 +193,23 @@ sources := source.New(store, chunker,
     source.WithIngestor(ingestor, onIngestError),
 )
 
-document, err := sources.Create(ctx, "project:payments", content)
-// memories now holds the facts worth keeping from content
+err = sources.Reconcile(ctx)
 ```
 
 The ingestor groups added passages into windows of up to 12,000 characters, including neighboring passages for context. The model returns each fact with the quotes needed to support it. Every quote must match a passage, ignoring case, spacing, and backticks. At least one must come from an added passage. The ingestor searches memory for each fact and asks the model to judge potential duplicates in one call per window.
 
 Each record in an entry's `evidence` metadata holds one document ID and a set of quotes that together support the fact. A fact can have several independent records, even from one document. After learning, the ingestor removes any record that lost a required quote. Deleting a document removes all its records. A derived entry is deleted when it loses its last record. Entries saved without evidence stay untouched.
 
-Ingestion runs after the write or delete and outside its lock. Failures go to the handler and never undo it. The memory you pass in needs a retriever. Small models, such as 4B ones, judge duplicates poorly and can drop new facts as already known.
+Create and update persist first and report ingestion failures through the handler. `Reconcile` pauses writes, retries unfinished documents (including those saved without an ingestor), and returns errors directly. Retries can repeat model calls. Memory needs a retriever for deduplication.
+
+With ingestion enabled, `Delete` clears the ingestion marker and removes evidence before deleting the document. If cleanup or deletion fails, `Delete` returns an error. Retry the deletion or reconcile to rebuild the surviving document's knowledge.
 
 ## Consistency
 
 - `Memory` and `Sources` write to the store first, then update every index. Index failures go to the indexer's handler and never fail the write; a missed update heals on the entry's next write or the next rebuild.
 - Build indexes before constructing `Memory` or `Sources`, while nothing writes to the store.
 - Indexes ignore updates older than the version they hold, so concurrent writes to one entry can't leave an old version indexed.
-- `Sources` serializes its writes, so use one `Sources` per store.
+- Use one `Sources` per store. Writes to the same document run in order. Different documents can be processed concurrently. Source error handlers run after locks are released and can call `Reconcile`.
 - Databases, embedders, and HTTP clients you pass in stay yours to configure and close.
 
 ## Extending

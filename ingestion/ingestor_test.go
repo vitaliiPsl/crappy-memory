@@ -3,6 +3,7 @@ package ingestion_test
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -11,10 +12,16 @@ import (
 	"strings"
 	"testing"
 
+	_ "modernc.org/sqlite"
+
+	"github.com/vitaliipsl/crappy-memory/index/bm25"
 	"github.com/vitaliipsl/crappy-memory/ingestion"
 	"github.com/vitaliipsl/crappy-memory/memory"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 	"github.com/vitaliipsl/crappy-memory/source"
+	"github.com/vitaliipsl/crappy-memory/source/chunking/recursive"
+	sourcesqlite "github.com/vitaliipsl/crappy-memory/source/storage/sqlite"
+	memorysqlite "github.com/vitaliipsl/crappy-memory/storage/sqlite"
 )
 
 func TestIngestorRemembersQuotedFacts(t *testing.T) {
@@ -447,6 +454,97 @@ func TestIngestorStopsWhenEvidenceCannotBeSettled(t *testing.T) {
 				t.Fatalf("Ingest() error = %v, want %q", err, test.wantError)
 			}
 		})
+	}
+}
+
+func TestIngestorReplaysPartialMemoryWrites(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+
+	entries, err := memorysqlite.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	index, err := bm25.New(memory.Items(ctx, entries))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	memories := memory.New(entries, memory.WithIndexer(index, nil), memory.WithRetriever(index))
+
+	const facts = `{"facts":[
+		{"content":"Payouts run weekly.","quotes":["Payouts run weekly."]},
+		{"content":"Refunds require approval.","quotes":["Refunds require approval."]}
+	]}`
+
+	model := newFakeModel(facts, facts, `{"duplicates":[{"fact":1,"memory":1}]}`)
+
+	ingestor, err := ingestion.New(memories, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := sourcesqlite.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chunker, err := recursive.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var reported error
+
+	sources := source.New(store, chunker, source.WithIngestor(ingestor, func(_ context.Context, err error) {
+		reported = err
+	}))
+
+	if _, err := db.Exec(`CREATE TRIGGER fail_second BEFORE INSERT ON entries
+		WHEN NEW.content = 'Refunds require approval.' BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	document, err := sources.Create(ctx, "project", "Payouts run weekly. Refunds require approval.")
+	if err != nil || reported == nil || !strings.Contains(reported.Error(), "blocked") || document.Metadata[source.IngestedVersionKey] != nil {
+		t.Fatalf("Create() = %+v, %v, reported = %v, want incomplete ingestion", document, err, reported)
+	}
+
+	before, err := memories.List(ctx, memory.Filter{})
+	if err != nil || len(before.Entries) != 1 || before.Entries[0].Content != "Payouts run weekly." {
+		t.Fatalf("partial entries = %+v, %v", before, err)
+	}
+
+	if _, err := db.Exec("DROP TRIGGER fail_second"); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := sources.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	after, err := memories.List(ctx, memory.Filter{})
+	if err != nil || len(after.Entries) != 2 || !reflect.DeepEqual(before.Entries[0], after.Entries[0]) || after.Entries[1].Content != "Refunds require approval." {
+		t.Fatalf("replayed entries = %+v, %v, want the original entry and the missing fact", after, err)
+	}
+
+	for _, entry := range after.Entries {
+		var evidence []ingestion.Evidence
+		if err := json.Unmarshal(entry.Metadata[ingestion.EvidenceKey], &evidence); err != nil || !reflect.DeepEqual(evidence, quoted(document.ID, entry.Content)) {
+			t.Fatalf("evidence for %q = %+v, %v, want one complete support", entry.Content, evidence, err)
+		}
 	}
 }
 

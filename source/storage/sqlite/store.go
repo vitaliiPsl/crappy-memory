@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,8 +57,7 @@ WHERE id = ? AND version = ?
 	deleteDocumentQuery = "DELETE FROM documents WHERE id = ? AND version = ?"
 	existsQuery         = "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?)"
 	insertChunkQuery    = "INSERT INTO chunks (" + chunkColumns + ") VALUES (?, ?, ?, ?, ?, ?)"
-	chunkIDsQuery       = "SELECT id FROM chunks WHERE document_id = ? ORDER BY id"
-	deleteChunksQuery   = "DELETE FROM chunks WHERE document_id = ?"
+	deleteChunksQuery   = "DELETE FROM chunks WHERE document_id = ? RETURNING id"
 	listQuery           = "SELECT " + documentColumns + " FROM documents WHERE id > ?%s ORDER BY id LIMIT ?"
 	chunksQuery         = "SELECT " + chunkColumns + " FROM chunks WHERE id > ?%s ORDER BY id LIMIT ?"
 )
@@ -199,11 +199,6 @@ func (s *Store) Update(ctx context.Context, document source.Document, chunks []s
 		_ = tx.Rollback()
 	}()
 
-	replaced, err := chunkIDs(ctx, tx, document.ID)
-	if err != nil {
-		return nil, fmt.Errorf("read previous chunks: %w", err)
-	}
-
 	result, err := tx.ExecContext(ctx, updateDocumentQuery,
 		document.Scope,
 		document.Content,
@@ -222,16 +217,16 @@ func (s *Store) Update(ctx context.Context, document source.Document, chunks []s
 		return nil, err
 	}
 
-	if document.Version <= expectedVersion {
-		return nil, errors.New("replacement source document version must increase")
-	}
+	var replaced []string
+	if chunks != nil {
+		replaced, err = deleteChunks(ctx, tx, document.ID)
+		if err != nil {
+			return nil, fmt.Errorf("remove previous chunks: %w", err)
+		}
 
-	if _, err := tx.ExecContext(ctx, deleteChunksQuery, document.ID); err != nil {
-		return nil, fmt.Errorf("remove previous chunks: %w", err)
-	}
-
-	if err := insertChunks(ctx, tx, chunks); err != nil {
-		return nil, err
+		if err := insertChunks(ctx, tx, chunks); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -251,11 +246,6 @@ func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64) (
 		_ = tx.Rollback()
 	}()
 
-	removed, err := chunkIDs(ctx, tx, id)
-	if err != nil {
-		return nil, fmt.Errorf("read chunks: %w", err)
-	}
-
 	result, err := tx.ExecContext(ctx, deleteDocumentQuery, id, strconv.FormatUint(expectedVersion, 10))
 	if err != nil {
 		return nil, fmt.Errorf("delete source document: %w", err)
@@ -265,7 +255,8 @@ func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64) (
 		return nil, err
 	}
 
-	if _, err := tx.ExecContext(ctx, deleteChunksQuery, id); err != nil {
+	removed, err := deleteChunks(ctx, tx, id)
+	if err != nil {
 		return nil, fmt.Errorf("delete chunks: %w", err)
 	}
 
@@ -369,8 +360,8 @@ func checkMutation(ctx context.Context, tx *sql.Tx, result sql.Result, id string
 	return source.ErrConflict
 }
 
-func chunkIDs(ctx context.Context, tx *sql.Tx, documentID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, chunkIDsQuery, documentID)
+func deleteChunks(ctx context.Context, tx *sql.Tx, documentID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, deleteChunksQuery, documentID)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +380,13 @@ func chunkIDs(ctx context.Context, tx *sql.Tx, documentID string) ([]string, err
 		ids = append(ids, id)
 	}
 
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	slices.Sort(ids)
+
+	return ids, nil
 }
 
 func pageLimit(limit int) (int, error) {

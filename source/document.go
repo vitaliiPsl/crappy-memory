@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -26,6 +28,15 @@ type Chunk struct {
 	Position   int    `json:"position"`
 	Location   string `json:"location"`
 	Content    string `json:"content"`
+}
+
+func (d Document) clone() Document {
+	d.Metadata = maps.Clone(d.Metadata)
+	for key, value := range d.Metadata {
+		d.Metadata[key] = slices.Clone(value)
+	}
+	
+	return d
 }
 
 type DocumentOption func(*Document) error

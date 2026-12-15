@@ -3,9 +3,12 @@ package source_test
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,8 +16,11 @@ import (
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 	"github.com/vitaliipsl/crappy-memory/source"
+	"github.com/vitaliipsl/crappy-memory/source/storage/sqlite"
 )
 
 func TestSourcesCreateStoresAndIndexesChunks(t *testing.T) {
@@ -223,7 +229,7 @@ func TestSourcesReportsIndexErrorsWithoutFailingWrites(t *testing.T) {
 	store := newFakeStore()
 	sources := newSources(store,
 		source.WithIndexer(index, nil),
-		source.WithIngestor(newRecordingIngestor(store, failure), nil),
+		source.WithIngestor(newRecordingIngestor(store, nil), nil),
 		source.WithIndexer(index, func(_ context.Context, err error) {
 			reported = append(reported, err)
 		}),
@@ -244,6 +250,49 @@ func TestSourcesReportsIndexErrorsWithoutFailingWrites(t *testing.T) {
 
 	if len(reported) != 4 || !errors.Is(reported[2], failure) || len(store.documentChunks(document.ID)) != 0 {
 		t.Fatalf("after delete, reported = %v, stored = %+v", reported, store.documentChunks(document.ID))
+	}
+}
+
+func TestSourcesIndexErrorHandlerCanReconcile(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+	index := newRecordingIndex()
+	index.fail(errors.New("offline"))
+
+	var (
+		sources *source.Sources
+		calls   int
+	)
+
+	sources = newSources(store,
+		source.WithIngestor(newRecordingIngestor(store, nil), failOnError(t)),
+		source.WithIndexer(index, func(ctx context.Context, _ error) {
+			calls++
+
+			if err := sources.Reconcile(ctx); err != nil {
+				t.Error(err)
+			}
+		}),
+	)
+
+	created, err := sources.Create(ctx, "project", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := sources.Update(ctx, created.ID, created.Version, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sources.Delete(ctx, updated.ID, updated.Version); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls != 4 {
+		t.Fatalf("index error callbacks = %d, want two upserts and two removals", calls)
 	}
 }
 
@@ -299,9 +348,49 @@ func TestSourcesIngestsCreatedDocumentsAfterStoringThem(t *testing.T) {
 
 	chunks := chunkIDs(store.documentChunks(document.ID))
 
-	want := []ingestion{{document: document, chunks: chunks, added: chunks, stored: true}}
+	if string(document.Metadata[source.IngestedVersionKey]) != "1" {
+		t.Fatalf("returned document = %+v, want ingestion recorded", document)
+	}
+
+	before := document
+	before.Metadata = nil
+
+	want := []ingestion{{document: before, chunks: chunks, added: chunks, stored: true}}
 	if got := ingestor.ingested(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ingested = %+v, want %+v", got, want)
+	}
+}
+
+func TestSourcesIsolatesIngestorMetadata(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ingestor := ingestorFunc(func(_ context.Context, document source.Document, _, _ []source.Chunk) error {
+		document.Metadata["path"][1] = 'X'
+		delete(document.Metadata, "owner")
+		document.Metadata["extra"] = json.RawMessage("true")
+
+		return nil
+	})
+	sources := newSources(newFakeStore(), source.WithIngestor(ingestor, failOnError(t)))
+
+	document, err := sources.Create(ctx, "project", "notes", source.WithMetadata("path", "notes.md"), source.WithMetadata("owner", "team"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored, err := sources.Get(ctx, document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]json.RawMessage{
+		"path":                    json.RawMessage(`"notes.md"`),
+		"owner":                   json.RawMessage(`"team"`),
+		source.IngestedVersionKey: json.RawMessage("1"),
+	}
+	if !reflect.DeepEqual(stored.Metadata, want) || !reflect.DeepEqual(document.Metadata, want) {
+		t.Fatalf("metadata after ingestion: stored = %s, returned = %s", stored.Metadata, document.Metadata)
 	}
 }
 
@@ -370,12 +459,14 @@ func TestSourcesIngestsDeletedDocumentsWithoutChunks(t *testing.T) {
 	}
 
 	ingested := ingestor.ingested()
-	if len(ingested) != 2 || !reflect.DeepEqual(ingested[1].document, document) || ingested[1].stored || len(ingested[1].chunks) != 0 || len(ingested[1].added) != 0 {
-		t.Fatalf("ingested = %+v, want the deleted document without chunks after its deletion", ingested)
+	document.Metadata = map[string]json.RawMessage{}
+
+	if len(ingested) != 2 || !reflect.DeepEqual(ingested[1].document, document) || !ingested[1].stored || len(ingested[1].chunks) != 0 || len(ingested[1].added) != 0 {
+		t.Fatalf("ingested = %+v, want cleanup without chunks before deletion", ingested)
 	}
 }
 
-func TestSourcesReportsIngestErrorsWithoutFailingWrites(t *testing.T) {
+func TestSourcesReportsIngestErrorsAndBlocksDeletionOnCleanupFailure(t *testing.T) {
 	t.Parallel()
 
 	failure := errors.New("model unavailable")
@@ -396,9 +487,342 @@ func TestSourcesReportsIngestErrorsWithoutFailingWrites(t *testing.T) {
 		t.Fatalf("Get() error = %v, reported = %v, want the stored document and one ingest error", err, reported)
 	}
 
-	if err := sources.Delete(t.Context(), document.ID, document.Version); err != nil || len(reported) != 2 || !errors.Is(reported[1], failure) {
-		t.Fatalf("Delete() error = %v, reported = %v, want the deletion and a second ingest error", err, reported)
+	if err := sources.Delete(t.Context(), document.ID, document.Version); !errors.Is(err, failure) || len(reported) != 2 || !errors.Is(reported[1], failure) {
+		t.Fatalf("Delete() error = %v, reported = %v, want cleanup failure", err, reported)
 	}
+
+	if got, err := sources.Get(t.Context(), document.ID); err != nil || got.Metadata[source.IngestedVersionKey] != nil {
+		t.Fatalf("Get() = %+v, %v, want the document to remain pending", got, err)
+	}
+}
+
+func TestSourcesIngestionErrorHandlerCanReconcile(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	store := newFakeStore()
+	ingestor := newRecordingIngestor(store, errors.New("offline"))
+
+	var sources *source.Sources
+
+	sources = newSources(store, source.WithIngestor(ingestor, func(ctx context.Context, _ error) {
+		ingestor.err = nil
+		if err := sources.Reconcile(ctx); err != nil {
+			t.Error(err)
+		}
+	}))
+
+	document, err := sources.Create(ctx, "project", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := sources.Get(ctx, document.ID); err != nil || string(got.Metadata[source.IngestedVersionKey]) != "1" {
+		t.Fatalf("Get() = %+v, %v, want the callback to complete ingestion", got, err)
+	}
+}
+
+func TestSourcesUpdateRecoversMissedVersion(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+	ingestor := newRecordingIngestor(store, nil)
+	sources := newSources(store, source.WithIngestor(ingestor, nil))
+
+	original, err := sources.Create(ctx, "project", "PostgreSQL\n\ndaily")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ingestor.err = errors.New("unavailable")
+
+	missed, err := sources.Update(ctx, original.ID, original.Version, "MySQL\n\ndaily")
+	if err != nil || string(missed.Metadata[source.IngestedVersionKey]) != "1" {
+		t.Fatalf("missed update = %+v, %v", missed, err)
+	}
+
+	ingestor.err = nil
+
+	recovered, err := sources.Update(ctx, original.ID, missed.Version, "MySQL\n\nweekly")
+	if err != nil || string(recovered.Metadata[source.IngestedVersionKey]) != "3" {
+		t.Fatalf("recovered update = %+v, %v", recovered, err)
+	}
+
+	calls := ingestor.ingested()
+	if len(calls) != 3 || !slices.Equal(calls[2].added, chunkIDs(store.documentChunks(original.ID))) {
+		t.Fatalf("ingested = %+v, want both the missed database change and the new schedule", calls)
+	}
+}
+
+func TestSourcesReconcileAfterProgressWriteFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, store := openSourceStore(t, filepath.Join(t.TempDir(), "sources.db"))
+	if _, err := db.Exec(`CREATE TRIGGER fail_progress BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	var reported error
+
+	ingestor := newRecordingIngestor(store, nil)
+	sources := newSources(store, source.WithIngestor(ingestor, func(_ context.Context, err error) {
+		reported = err
+	}))
+
+	document, err := sources.Create(ctx, "project", "alpha", source.WithMetadata("path", "notes.md"))
+	if err != nil || reported == nil || document.Metadata[source.IngestedVersionKey] != nil {
+		t.Fatalf("Create() = %+v, %v, reported = %v, want a pending document", document, err, reported)
+	}
+
+	if _, err := db.Exec("DROP TRIGGER fail_progress"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sources.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := sources.Get(ctx, document.ID)
+	if err != nil || string(got.Metadata[source.IngestedVersionKey]) != "1" || string(got.Metadata["path"]) != `"notes.md"` {
+		t.Fatalf("Get() = %+v, %v, want ingestion progress and original metadata", got, err)
+	}
+}
+
+func TestSourcesReconcileAfterRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "sources.db")
+	db, store := openSourceStore(t, path)
+	ingestor := newRecordingIngestor(store, nil)
+	sources := newSources(store, source.WithIngestor(ingestor, nil))
+
+	if _, err := sources.Create(ctx, "project", "already complete"); err != nil {
+		t.Fatal(err)
+	}
+
+	ingestor.err = errors.New("model offline")
+
+	content := strings.Repeat("paragraph\n\n", source.DefaultPageSize) + "last"
+
+	document, err := sources.Create(ctx, "project", content, source.WithMetadata("path", "notes.md"))
+	if err != nil || document.Metadata[source.IngestedVersionKey] != nil {
+		t.Fatalf("pending create = %+v, %v", document, err)
+	}
+
+	want := ingestor.ingested()[1]
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, reopened := openSourceStore(t, path)
+	retry := newRecordingIngestor(reopened, nil)
+	sources = source.New(reopened, wholeChunker{}, source.WithIngestor(retry, failOnError(t)))
+
+	for range 2 {
+		if err := sources.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := retry.ingested(); !reflect.DeepEqual(got, []ingestion{want}) {
+		t.Fatalf("replayed %d documents, want just the failed document once with all stored chunks in position order", len(got))
+	}
+
+	document.Metadata[source.IngestedVersionKey] = json.RawMessage("1")
+	if got, err := sources.Get(ctx, document.ID); err != nil || !reflect.DeepEqual(got, document) {
+		t.Fatalf("reconciled document = %+v, %v, want only ingestion progress to change", got, err)
+	}
+}
+
+func TestSourcesReconcileRetriesOnlyUnfinishedDocuments(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+	sources := newSources(store)
+
+	if err := sources.Reconcile(ctx); !errors.Is(err, source.ErrIngestorRequired) {
+		t.Fatalf("Reconcile() = %v, want ErrIngestorRequired", err)
+	}
+
+	for range source.DefaultPageSize + 1 {
+		if _, err := sources.Create(ctx, "project", "alpha"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ingestor := newRecordingIngestor(store, nil)
+	sources = newSources(store, source.WithIngestor(ingestor, failOnError(t)))
+
+	failure := errors.New("unavailable")
+	ingestor.err = failure
+
+	if err := sources.Reconcile(ctx); !errors.Is(err, failure) {
+		t.Fatalf("Reconcile() = %v, want ingestion failure", err)
+	}
+
+	ingestor.err = nil
+
+	for range 2 {
+		if err := sources.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := len(ingestor.ingested()); got != 2*(source.DefaultPageSize+1) {
+		t.Fatalf("ingestions = %d, want one failure and one successful retry per document", got)
+	}
+}
+
+func TestSourcesReconcileRepairsInterruptedDelete(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	db, store := openSourceStore(t, filepath.Join(t.TempDir(), "sources.db"))
+	ingestor := newRecordingIngestor(store, nil)
+	sources := newSources(store, source.WithIngestor(ingestor, failOnError(t)))
+
+	document, err := sources.Create(ctx, "project", "alpha", source.WithMetadata("path", "notes.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sources.Delete(ctx, document.ID, document.Version); err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("Delete() = %v, want forced failure after cleanup", err)
+	}
+
+	if err := sources.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := ingestor.ingested()
+	if len(calls) != 3 || len(calls[1].chunks) != 0 || !reflect.DeepEqual(calls[0], calls[2]) {
+		t.Fatalf("ingested = %+v, want creation, cleanup and full recovery", calls)
+	}
+}
+
+func TestSourcesCancellationWhileReconciling(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+
+	if _, err := newSources(store).Create(ctx, "project", "pending"); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ingestor := ingestorFunc(func(context.Context, source.Document, []source.Chunk, []source.Chunk) error {
+		close(entered)
+		<-release
+
+		return nil
+	})
+	sources := newSources(store, source.WithIngestor(ingestor, failOnError(t)))
+	done := make(chan error, 1)
+
+	go func() { done <- sources.Reconcile(ctx) }()
+
+	<-entered
+
+	waiting, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+
+	results := make(chan error, 2)
+
+	go func() {
+		_, err := sources.Create(waiting, "project", "canceled")
+		results <- err
+	}()
+
+	go func() { results <- sources.Reconcile(waiting) }()
+
+	for range 2 {
+		select {
+		case err := <-results:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("waiting returned %v, want DeadlineExceeded", err)
+			}
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("canceled operation blocked on reconciliation")
+		}
+	}
+
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	if page, err := sources.List(ctx, source.Filter{}); err != nil || len(page.Documents) != 1 {
+		t.Fatalf("List() = %+v, %v, want only the original document", page, err)
+	}
+}
+
+func TestSourcesConcurrentReconciliationSkipsCompletedDocuments(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeStore()
+	sources := newSources(store)
+
+	if _, err := sources.Create(ctx, "project", "alpha"); err != nil {
+		t.Fatal(err)
+	}
+
+	ingestor := newRecordingIngestor(store, nil)
+	sources = newSources(store, source.WithIngestor(ingestor, failOnError(t)))
+
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			if err := sources.Reconcile(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+
+	workers.Wait()
+
+	if calls := ingestor.ingested(); len(calls) != 1 {
+		t.Fatalf("ingestions = %d, want one completion", len(calls))
+	}
+
+	if store.gets != 1 {
+		t.Fatalf("Get calls = %d, want only the recording ingestor's read", store.gets)
+	}
+}
+
+func openSourceStore(t *testing.T, path string) (*sql.DB, *sqlite.Store) {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+
+	store, err := sqlite.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return db, store
 }
 
 func TestSourcesListsDocuments(t *testing.T) {
@@ -512,6 +936,41 @@ func TestSourcesSearchPropagatesFailures(t *testing.T) {
 	})))
 	if results, err := unreadable.Search(t.Context(), "alpha"); !errors.Is(err, failure) || results != nil {
 		t.Fatalf("Search(store failure) = %+v, %v, want %v without results", results, err, failure)
+	}
+}
+
+func TestSourcesWritesDifferentDocumentsConcurrently(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	index := newRecordingIndex()
+	sources := newSources(newFakeStore(), source.WithIndexer(index, failOnError(t)))
+
+	first, err := sources.Create(ctx, "project", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	index.beforeFirstRemove(func() {
+		created := make(chan error, 1)
+
+		go func() {
+			_, err := sources.Create(ctx, "project", "second")
+			created <- err
+		}()
+
+		select {
+		case err := <-created:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("creating another document blocked on deletion")
+		}
+	})
+
+	if err := sources.Delete(ctx, first.ID, first.Version); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -721,6 +1180,12 @@ func (i *recordingIndex) removed() []string {
 	return slices.Clone(i.removes)
 }
 
+type ingestorFunc func(context.Context, source.Document, []source.Chunk, []source.Chunk) error
+
+func (f ingestorFunc) Ingest(ctx context.Context, document source.Document, chunks, added []source.Chunk) error {
+	return f(ctx, document, chunks, added)
+}
+
 type ingestion struct {
 	document source.Document
 	chunks   []string
@@ -767,6 +1232,7 @@ type fakeStore struct {
 	documents  map[string]source.Document
 	chunks     map[string][]source.Chunk
 	writes     int
+	gets       int
 	chunkReads int
 	chunksErr  error
 }
@@ -781,6 +1247,8 @@ func newFakeStore() *fakeStore {
 func (s *fakeStore) Get(_ context.Context, id string) (source.Document, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.gets++
 
 	document, found := s.documents[id]
 	if !found {
@@ -838,10 +1306,14 @@ func (s *fakeStore) Update(_ context.Context, document source.Document, chunks [
 		return nil, err
 	}
 
-	replaced := chunkIDs(s.chunks[document.ID])
-
 	s.writes++
 	s.documents[document.ID] = document
+
+	if chunks == nil {
+		return nil, nil
+	}
+
+	replaced := chunkIDs(s.chunks[document.ID])
 	s.chunks[document.ID] = slices.Clone(chunks)
 
 	return replaced, nil
