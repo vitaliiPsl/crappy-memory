@@ -9,12 +9,12 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/vitaliipsl/crappy-memory/keylock"
 	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
@@ -61,8 +61,8 @@ func WithIngestor(ingestor Ingestor, onError func(context.Context, error)) Optio
 }
 
 type Sources struct {
-	writeSlots    *semaphore.Weighted
-	documentLocks sync.Map
+	writeSlots *semaphore.Weighted
+	locks      *keylock.Locker
 
 	store         Store
 	chunker       Chunker
@@ -77,6 +77,7 @@ func New(store Store, chunker Chunker, options ...Option) *Sources {
 		store:      store,
 		chunker:    chunker,
 		writeSlots: semaphore.NewWeighted(maxConcurrentWrites),
+		locks:      keylock.New(),
 	}
 	for _, option := range options {
 		option(s)
@@ -437,27 +438,14 @@ func (s *Sources) ingest(ctx context.Context, document *Document, chunks, added 
 }
 
 func (s *Sources) withDocumentLock(ctx context.Context, documentID string, run func() error) error {
-	done := make(chan struct{})
-	for {
-		active, busy := s.documentLocks.LoadOrStore(documentID, done)
-		if !busy {
-			defer close(done)
-			defer s.documentLocks.Delete(documentID)
-
-			if err := s.writeSlots.Acquire(ctx, 1); err != nil {
-				return err
-			}
-			defer s.writeSlots.Release(1)
-
-			return run()
+	return s.locks.With(ctx, documentID, func() error {
+		if err := s.writeSlots.Acquire(ctx, 1); err != nil {
+			return err
 		}
+		defer s.writeSlots.Release(1)
 
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-active.(chan struct{}):
-		}
-	}
+		return run()
+	})
 }
 
 func (s *Sources) reportErrors(ctx context.Context, indexCallbacks []func(), ingestErr error) {

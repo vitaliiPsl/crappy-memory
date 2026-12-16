@@ -9,10 +9,14 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	_ "modernc.org/sqlite" // Register the SQLite test driver.
 
+	"github.com/vitaliipsl/crappy-memory/index/bm25"
+	"github.com/vitaliipsl/crappy-memory/index/vector"
+	"github.com/vitaliipsl/crappy-memory/index/vector/storage/inmemory"
 	"github.com/vitaliipsl/crappy-memory/memory"
 	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
@@ -723,6 +727,169 @@ func TestMemoryRepeatedDeleteRetriesIndexRemoval(t *testing.T) {
 	if attempts != 2 {
 		t.Fatalf("index removal attempts = %d, want 2", attempts)
 	}
+}
+
+func TestMemorySerializesIndexWrites(t *testing.T) {
+	t.Parallel()
+
+	for _, operation := range []string{"update", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			store := openJSONStore(t, filepath.Join(t.TempDir(), "entries.json"))
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				vectors := inmemory.New()
+				embedder := newBlockingEmbedder()
+
+				semantic, err := vector.New(ctx, memory.Items(ctx, store), vectors, embedder)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				keywords, err := bm25.New(memory.Items(ctx, store))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				report := func(_ context.Context, err error) { t.Error(err) }
+				mem := memory.New(store, memory.WithIndexer(semantic, report), memory.WithIndexer(keywords, report))
+
+				entry, err := mem.Create(ctx, "project", "initial")
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				first := make(chan error, 1)
+				go func() {
+					_, err := mem.Update(ctx, entry.ID, 1, "slow")
+					first <- err
+				}()
+
+				<-embedder.started
+
+				second := make(chan error, 1)
+				go func() {
+					if operation == "delete" {
+						second <- mem.Delete(ctx, entry.ID, 2)
+
+						return
+					}
+
+					_, err := mem.Update(ctx, entry.ID, 2, "current")
+					second <- err
+				}()
+
+				synctest.Wait()
+
+				if got, err := mem.Get(ctx, entry.ID); err != nil || got.Version != 2 {
+					t.Errorf("during embedding, Get() = %+v, %v, want version 2", got, err)
+				}
+
+				if _, err := mem.Create(ctx, "project", "unrelated"); err != nil {
+					t.Error(err)
+				}
+
+				close(embedder.resume)
+
+				if err := errors.Join(<-first, <-second); err != nil {
+					t.Fatal(err)
+				}
+
+				hits, err := keywords.Retrieve(ctx, retrieval.NewQuery("initial slow current"))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				record, err := vectors.Get(ctx, entry.ID)
+				if operation == "delete" {
+					if !errors.Is(err, vector.ErrNotFound) || len(hits) != 0 {
+						t.Fatalf("deleted entry still indexed: vector = %+v, %v, BM25 = %+v", record, err, hits)
+					}
+
+					return
+				}
+
+				if err != nil || record.Version != 3 || len(hits) != 1 || hits[0].Version != 3 {
+					t.Fatalf("want version 3 in both indexes: vector = %+v, %v, BM25 = %+v", record, err, hits)
+				}
+			})
+		})
+	}
+}
+
+func TestMemoryIndexErrorHandlerCanUpdateSameEntry(t *testing.T) {
+	t.Parallel()
+
+	store := openJSONStore(t, filepath.Join(t.TempDir(), "entries.json"))
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		var (
+			mem      *memory.Memory
+			id       string
+			versions []uint64
+		)
+
+		broken := newTestIndexer(func(_ context.Context, item retrieval.Item) error {
+			if item.Version == 1 {
+				id = item.ID
+
+				return errors.New("index unavailable")
+			}
+
+			return nil
+		}, nil)
+		healthy := newTestIndexer(func(_ context.Context, item retrieval.Item) error {
+			versions = append(versions, item.Version)
+
+			return nil
+		}, nil)
+		mem = memory.New(store, memory.WithIndexer(broken, func(ctx context.Context, _ error) {
+			if _, err := mem.Update(ctx, id, 1, "second"); err != nil {
+				t.Error(err)
+			}
+		}), memory.WithIndexer(healthy, nil))
+
+		if _, err := mem.Create(ctx, "project", "first"); err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(versions, []uint64{1, 2}) {
+			t.Fatalf("indexed versions = %v, want [1 2]", versions)
+		}
+	})
+}
+
+type blockingEmbedder struct {
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func newBlockingEmbedder() *blockingEmbedder {
+	return &blockingEmbedder{started: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (e *blockingEmbedder) Space() string {
+	return "test"
+}
+
+func (e *blockingEmbedder) EmbedQuery(context.Context, string) ([]float32, error) {
+	return []float32{1}, nil
+}
+
+func (e *blockingEmbedder) EmbedDocuments(ctx context.Context, texts []string) ([][]float32, error) {
+	if texts[0] == "slow" {
+		close(e.started)
+
+		select {
+		case <-e.resume:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	return [][]float32{{1}}, nil
 }
 
 type testIndexer struct {

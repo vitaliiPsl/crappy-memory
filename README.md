@@ -208,10 +208,9 @@ With ingestion enabled, `Delete` clears the ingestion marker and removes evidenc
 
 ## Consistency
 
-- `Memory` and `Sources` write to the store first, then update every index. Index failures go to the indexer's handler and never fail the write; a missed update heals on the entry's next write or the next rebuild.
-- Build indexes before constructing `Memory` or `Sources`, while nothing writes to the store.
-- Indexes ignore updates older than the version they hold, so concurrent writes to one entry can't leave an old version indexed.
-- Use one `Sources` per store. Writes to the same document run in order. Different documents can be processed concurrently. Source error handlers run after locks are released and can call `Reconcile`.
+- Build indexes while writes are paused. Use one `Memory` or `Sources` instance per store.
+- Content writes and deletes for one ID run serially through indexing. A slow embedding delays the next write to that ID. Other IDs, reads and metadata edits can proceed independently.
+- The store commits before indexing. Index failures go to the configured handlers after the lock is released. Rebuild indexes to repair missed changes.
 - Databases, embedders, and HTTP clients you pass in stay yours to configure and close.
 
 ## Extending

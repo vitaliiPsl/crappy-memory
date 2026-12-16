@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vitaliipsl/crappy-memory/keylock"
 	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
@@ -40,13 +41,18 @@ func WithRetriever(retriever retrieval.Retriever) Option {
 }
 
 type Memory struct {
+	locks *keylock.Locker
+
 	store     Store
 	indexers  []indexer
 	retriever retrieval.Retriever
 }
 
 func New(store Store, options ...Option) *Memory {
-	m := &Memory{store: store}
+	m := &Memory{
+		store: store,
+		locks: keylock.New(),
+	}
 	for _, option := range options {
 		option(m)
 	}
@@ -78,11 +84,22 @@ func (m *Memory) Create(ctx context.Context, scope, content string, options ...E
 		return Entry{}, err
 	}
 
-	if err := m.store.Create(ctx, entry); err != nil {
+	var indexCallbacks []func()
+
+	err := m.locks.With(ctx, entry.ID, func() error {
+		if err := m.store.Create(ctx, entry); err != nil {
+			return err
+		}
+
+		indexCallbacks = m.indexEntry(ctx, entry)
+
+		return nil
+	})
+	if err != nil {
 		return Entry{}, err
 	}
 
-	m.upsert(ctx, entry)
+	m.reportErrors(indexCallbacks)
 
 	return entry, nil
 }
@@ -92,40 +109,56 @@ func (m *Memory) Update(ctx context.Context, id string, expectedVersion uint64, 
 		return Entry{}, errors.New("memory content is required")
 	}
 
-	entry, err := m.store.Get(ctx, id)
-	if err != nil {
-		return Entry{}, err
-	}
+	var (
+		entry          Entry
+		indexCallbacks []func()
+	)
 
-	previous := entry.Metadata.Clone()
-	if err := applyEntryOptions(&entry, options); err != nil {
-		return Entry{}, err
-	}
+	err := m.locks.With(ctx, id, func() error {
+		current, err := m.store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
 
-	entry.Content = content
-	entry.UpdatedAt = time.Now().UTC()
-	entry.Version = expectedVersion + 1
+		previous := current.Metadata.Clone()
+		if err := applyEntryOptions(&current, options); err != nil {
+			return err
+		}
 
-	if err := m.store.Update(ctx, entry, expectedVersion, previous); err != nil {
-		return Entry{}, err
-	}
+		current.Content = content
+		current.UpdatedAt = time.Now().UTC()
+		current.Version = expectedVersion + 1
 
-	m.upsert(ctx, entry)
+		if err := m.store.Update(ctx, current, expectedVersion, previous); err != nil {
+			return err
+		}
 
-	return entry, nil
+		entry = current
+		indexCallbacks = m.indexEntry(ctx, entry)
+
+		return nil
+	})
+
+	m.reportErrors(indexCallbacks)
+
+	return entry, err
 }
 
 func (m *Memory) Delete(ctx context.Context, id string, expectedVersion uint64, expected ...metadata.Values) error {
-	err := m.store.Delete(ctx, id, expectedVersion, expected...)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return err
-	}
+	var indexCallbacks []func()
 
-	for _, indexer := range m.indexers {
-		if err := indexer.index.Remove(ctx, id); err != nil && indexer.onError != nil {
-			indexer.onError(ctx, fmt.Errorf("remove memory %q from %T: %w", id, indexer.index, err))
+	err := m.locks.With(ctx, id, func() error {
+		err := m.store.Delete(ctx, id, expectedVersion, expected...)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
 		}
-	}
+
+		indexCallbacks = m.removeFromIndexes(ctx, id)
+
+		return err
+	})
+
+	m.reportErrors(indexCallbacks)
 
 	return err
 }
@@ -154,7 +187,7 @@ func (m *Memory) Search(ctx context.Context, text string, options ...retrieval.Q
 		return []SearchResult{}, nil
 	}
 
-	entries, err := m.load(ctx, candidates)
+	entries, err := m.loadCandidates(ctx, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +209,35 @@ func (m *Memory) Search(ctx context.Context, text string, options ...retrieval.Q
 	return results, nil
 }
 
-func (m *Memory) load(ctx context.Context, candidates []retrieval.Candidate) (map[string]Entry, error) {
+func (m *Memory) indexEntry(ctx context.Context, entry Entry) []func() {
+	var callbacks []func()
+
+	for _, indexer := range m.indexers {
+		if err := indexer.index.Upsert(ctx, item(entry)); err != nil && indexer.onError != nil {
+			failure := fmt.Errorf("index memory %q at version %d in %T: %w", entry.ID, entry.Version, indexer.index, err)
+
+			callbacks = append(callbacks, func() { indexer.onError(ctx, failure) })
+		}
+	}
+
+	return callbacks
+}
+
+func (m *Memory) removeFromIndexes(ctx context.Context, id string) []func() {
+	var callbacks []func()
+
+	for _, indexer := range m.indexers {
+		if err := indexer.index.Remove(ctx, id); err != nil && indexer.onError != nil {
+			failure := fmt.Errorf("remove memory %q from %T: %w", id, indexer.index, err)
+
+			callbacks = append(callbacks, func() { indexer.onError(ctx, failure) })
+		}
+	}
+
+	return callbacks
+}
+
+func (m *Memory) loadCandidates(ctx context.Context, candidates []retrieval.Candidate) (map[string]Entry, error) {
 	ids := make([]string, len(candidates))
 	for position, candidate := range candidates {
 		ids[position] = candidate.ID
@@ -195,10 +256,8 @@ func (m *Memory) load(ctx context.Context, candidates []retrieval.Candidate) (ma
 	return entries, nil
 }
 
-func (m *Memory) upsert(ctx context.Context, entry Entry) {
-	for _, indexer := range m.indexers {
-		if err := indexer.index.Upsert(ctx, item(entry)); err != nil && indexer.onError != nil {
-			indexer.onError(ctx, fmt.Errorf("index memory %q at version %d in %T: %w", entry.ID, entry.Version, indexer.index, err))
-		}
+func (m *Memory) reportErrors(indexCallbacks []func()) {
+	for _, report := range indexCallbacks {
+		report()
 	}
 }
