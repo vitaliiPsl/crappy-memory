@@ -2,6 +2,7 @@ package memory_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -10,9 +11,13 @@ import (
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite" // Register the SQLite test driver.
+
 	"github.com/vitaliipsl/crappy-memory/memory"
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 	jsonstore "github.com/vitaliipsl/crappy-memory/storage/json"
+	"github.com/vitaliipsl/crappy-memory/storage/sqlite"
 )
 
 func TestMemoryEntryLifecycle(t *testing.T) {
@@ -182,6 +187,111 @@ func TestMemoryScopesAreFlatNamespaces(t *testing.T) {
 	assertEntry(t, loaded, entries["personal"])
 }
 
+func TestMemoryMetadata(t *testing.T) {
+	t.Parallel()
+
+	for name, store := range map[string]memory.Store{
+		"sqlite": openSQLiteStore(t),
+		"json":   openJSONStore(t, filepath.Join(t.TempDir(), "entries.json")),
+	} {
+		t.Run(name+"/lifecycle", func(t *testing.T) {
+			ctx := t.Context()
+			upserts := 0
+			index := newTestIndexer(func(context.Context, retrieval.Item) error {
+				upserts++
+
+				return nil
+			}, nil)
+			mem := memory.New(store, memory.WithIndexer(index, nil))
+
+			entry, err := mem.Create(ctx, "project", "Fact", memory.WithMetadata("owner", "team"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			fields := mem.Metadata(entry)
+			if err := fields.Create(ctx, "support", nil); err != nil {
+				t.Fatal(err)
+			}
+
+			if value, err := fields.Get("support"); err != nil || string(value) != "null" {
+				t.Fatalf("Get() = %s, %v, want JSON null", value, err)
+			}
+
+			if err := fields.Update(ctx, "support", []string{"first", "second"}); err != nil {
+				t.Fatal(err)
+			}
+
+			value, err := fields.Get("support")
+			if err != nil || string(value) != `["first","second"]` {
+				t.Fatalf("Get() = %s, %v", value, err)
+			}
+
+			value[0] = 'x'
+
+			if err := fields.Delete(ctx, "support"); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := fields.Get("support"); !errors.Is(err, metadata.ErrNotFound) {
+				t.Fatalf("Get(deleted) = %v, want ErrNotFound", err)
+			}
+
+			got, err := mem.Get(ctx, entry.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			assertEntry(t, got, entry)
+
+			if upserts != 1 {
+				t.Fatalf("index upserts = %d, want only creation", upserts)
+			}
+		})
+
+		t.Run(name+"/conflicts", func(t *testing.T) {
+			ctx := t.Context()
+			mem := memory.New(store)
+
+			entry, err := mem.Create(ctx, "project", "Fact")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			results := make(chan error, 2)
+			for _, support := range []string{"first", "second"} {
+				go func() {
+					results <- mem.Metadata(entry).Create(ctx, "support", support)
+				}()
+			}
+
+			first, second := <-results, <-results
+			if first != nil {
+				first, second = second, first
+			}
+
+			if first != nil || !errors.Is(second, memory.ErrConflict) {
+				t.Fatalf("concurrent writes = %v, %v, want one success and one conflict", first, second)
+			}
+
+			if err := mem.Metadata(entry).Put(ctx, "support", "old"); !errors.Is(err, memory.ErrConflict) {
+				t.Fatalf("stale metadata write = %v, want ErrConflict", err)
+			}
+
+			if err := mem.Delete(ctx, entry.ID, entry.Version, entry.Metadata); !errors.Is(err, memory.ErrConflict) {
+				t.Fatalf("stale delete = %v, want ErrConflict", err)
+			}
+
+			replacement := entry
+			replacement.Version++
+
+			if err := store.Update(ctx, replacement, entry.Version, entry.Metadata); !errors.Is(err, memory.ErrConflict) {
+				t.Fatalf("stale replacement = %v, want ErrConflict", err)
+			}
+		})
+	}
+}
+
 func TestMemoryMetadataOptionsPreserveUnchangedFields(t *testing.T) {
 	t.Parallel()
 
@@ -285,11 +395,11 @@ func (s *failingStore) Create(context.Context, memory.Entry) error {
 	return s.err
 }
 
-func (s *failingStore) Update(context.Context, memory.Entry, uint64) error {
+func (s *failingStore) Update(context.Context, memory.Entry, uint64, metadata.Values) error {
 	return s.err
 }
 
-func (s *failingStore) Delete(context.Context, string, uint64) error {
+func (s *failingStore) Delete(context.Context, string, uint64, ...metadata.Values) error {
 	return s.err
 }
 
@@ -659,4 +769,22 @@ func openJSONStore(t *testing.T, path string) memory.Store {
 	}
 
 	return store
+}
+
+func openSQLiteStore(t *testing.T) memory.Store {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "entries.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	sqlStore, err := sqlite.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sqlStore
 }

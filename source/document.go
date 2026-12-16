@@ -3,22 +3,21 @@ package source
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
 	"time"
+
+	"github.com/vitaliipsl/crappy-memory/metadata"
 )
 
 type Document struct {
-	ID        string                     `json:"id"`
-	Scope     string                     `json:"scope"`
-	Content   string                     `json:"content"`
-	Metadata  map[string]json.RawMessage `json:"metadata,omitempty"`
-	CreatedAt time.Time                  `json:"created_at"`
-	UpdatedAt time.Time                  `json:"updated_at"`
-	Version   uint64                     `json:"version"`
+	ID        string          `json:"id"`
+	Scope     string          `json:"scope"`
+	Content   string          `json:"content"`
+	Metadata  metadata.Values `json:"metadata,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+	Version   uint64          `json:"version"`
 }
 
 type Chunk struct {
@@ -30,12 +29,13 @@ type Chunk struct {
 	Content    string `json:"content"`
 }
 
+func (d Document) ingestedAt(version uint64) bool {
+	return string(d.Metadata[IngestedVersionKey]) == strconv.FormatUint(version, 10)
+}
+
 func (d Document) clone() Document {
-	d.Metadata = maps.Clone(d.Metadata)
-	for key, value := range d.Metadata {
-		d.Metadata[key] = slices.Clone(value)
-	}
-	
+	d.Metadata = d.Metadata.Clone()
+
 	return d
 }
 
@@ -43,18 +43,11 @@ type DocumentOption func(*Document) error
 
 func WithMetadata(key string, value any) DocumentOption {
 	return func(document *Document) error {
-		data, err := json.Marshal(value)
-		if err != nil {
-			return fmt.Errorf("encode metadata %q: %w", key, err)
+		if key == IngestedVersionKey {
+			return fmt.Errorf("%w: %q", metadata.ErrReadOnly, key)
 		}
 
-		if document.Metadata == nil {
-			document.Metadata = make(map[string]json.RawMessage)
-		}
-
-		document.Metadata[key] = data
-
-		return nil
+		return document.Metadata.Put(key, value)
 	}
 }
 

@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/source"
 )
 
@@ -52,8 +52,9 @@ ON CONFLICT(id) DO NOTHING
 	updateDocumentQuery = `
 UPDATE documents
 SET scope = ?, content = ?, metadata = ?, created_at = ?, updated_at = ?, version = ?
-WHERE id = ? AND version = ?
+WHERE id = ? AND version = ? AND metadata = ?
 `
+	updateMetadataQuery = "UPDATE documents SET metadata = ? WHERE id = ? AND version = ? AND metadata = ?"
 	deleteDocumentQuery = "DELETE FROM documents WHERE id = ? AND version = ?"
 	existsQuery         = "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?)"
 	insertChunkQuery    = "INSERT INTO chunks (" + chunkColumns + ") VALUES (?, ?, ?, ?, ?, ?)"
@@ -72,6 +73,28 @@ func New(db *sql.DB) (*Store, error) {
 	}
 
 	return &Store{db: db}, nil
+}
+
+func (s *Store) Metadata(document source.Document) *metadata.Store {
+	id, version := document.ID, strconv.FormatUint(document.Version, 10)
+
+	return metadata.NewStore(document.Metadata, func(ctx context.Context, previous, next metadata.Values) error {
+		result, err := s.db.ExecContext(ctx, updateMetadataQuery, next, id, version, previous)
+		if err != nil {
+			return fmt.Errorf("update document metadata: %w", err)
+		}
+
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+
+		if rows == 0 {
+			return source.ErrConflict
+		}
+
+		return nil
+	})
 }
 
 func (s *Store) Get(ctx context.Context, id string) (source.Document, error) {
@@ -137,11 +160,6 @@ func (s *Store) Create(ctx context.Context, document source.Document, chunks []s
 		return errors.New("source document ID and version are required")
 	}
 
-	metadata, err := json.Marshal(document.Metadata)
-	if err != nil {
-		return fmt.Errorf("encode source document metadata: %w", err)
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin source document creation: %w", err)
@@ -155,7 +173,7 @@ func (s *Store) Create(ctx context.Context, document source.Document, chunks []s
 		document.ID,
 		document.Scope,
 		document.Content,
-		metadata,
+		document.Metadata,
 		document.CreatedAt.Format(time.RFC3339Nano),
 		document.UpdatedAt.Format(time.RFC3339Nano),
 		strconv.FormatUint(document.Version, 10),
@@ -184,12 +202,7 @@ func (s *Store) Create(ctx context.Context, document source.Document, chunks []s
 	return nil
 }
 
-func (s *Store) Update(ctx context.Context, document source.Document, chunks []source.Chunk, expectedVersion uint64) ([]string, error) {
-	metadata, err := json.Marshal(document.Metadata)
-	if err != nil {
-		return nil, fmt.Errorf("encode source document metadata: %w", err)
-	}
-
+func (s *Store) Update(ctx context.Context, document source.Document, chunks []source.Chunk, expectedVersion uint64, previous metadata.Values) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin source document update: %w", err)
@@ -202,12 +215,13 @@ func (s *Store) Update(ctx context.Context, document source.Document, chunks []s
 	result, err := tx.ExecContext(ctx, updateDocumentQuery,
 		document.Scope,
 		document.Content,
-		metadata,
+		document.Metadata,
 		document.CreatedAt.Format(time.RFC3339Nano),
 		document.UpdatedAt.Format(time.RFC3339Nano),
 		strconv.FormatUint(document.Version, 10),
 		document.ID,
 		strconv.FormatUint(expectedVersion, 10),
+		previous,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update source document: %w", err)
@@ -217,16 +231,17 @@ func (s *Store) Update(ctx context.Context, document source.Document, chunks []s
 		return nil, err
 	}
 
-	var replaced []string
-	if chunks != nil {
-		replaced, err = deleteChunks(ctx, tx, document.ID)
-		if err != nil {
-			return nil, fmt.Errorf("remove previous chunks: %w", err)
-		}
+	if document.Version <= expectedVersion {
+		return nil, errors.New("replacement source document version must increase")
+	}
 
-		if err := insertChunks(ctx, tx, chunks); err != nil {
-			return nil, err
-		}
+	replaced, err := deleteChunks(ctx, tx, document.ID)
+	if err != nil {
+		return nil, fmt.Errorf("remove previous chunks: %w", err)
+	}
+
+	if err := insertChunks(ctx, tx, chunks); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -417,23 +432,18 @@ func in(column string, values []string) (string, []any) {
 func scanDocument(row interface{ Scan(...any) error }) (source.Document, error) {
 	var (
 		document             source.Document
-		metadata             []byte
 		createdAt, updatedAt string
 	)
 	if err := row.Scan(
 		&document.ID,
 		&document.Scope,
 		&document.Content,
-		&metadata,
+		&document.Metadata,
 		&createdAt,
 		&updatedAt,
 		&document.Version,
 	); err != nil {
 		return source.Document{}, err
-	}
-
-	if err := json.Unmarshal(metadata, &document.Metadata); err != nil {
-		return source.Document{}, fmt.Errorf("decode source document metadata: %w", err)
 	}
 
 	var err error

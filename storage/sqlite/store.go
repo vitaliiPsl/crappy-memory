@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vitaliipsl/crappy-memory/memory"
+	"github.com/vitaliipsl/crappy-memory/metadata"
 )
 
 var _ memory.Store = (*Store)(nil)
@@ -42,11 +42,12 @@ ON CONFLICT(id) DO NOTHING
 	updateQuery = `
 UPDATE entries
 SET scope = ?, content = ?, source = ?, metadata = ?, created_at = ?, updated_at = ?, version = ?
-WHERE id = ? AND version = ?
+WHERE id = ? AND version = ? AND metadata = ?
 `
-	deleteQuery = "DELETE FROM entries WHERE id = ? AND version = ?"
-	listQuery   = "SELECT " + columns + " FROM entries WHERE id > ?%s ORDER BY id"
-	existsQuery = "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)"
+	updateMetadataQuery = "UPDATE entries SET metadata = ? WHERE id = ? AND version = ? AND metadata = ?"
+	deleteQuery         = "DELETE FROM entries WHERE id = ? AND version = ?"
+	listQuery           = "SELECT " + columns + " FROM entries WHERE id > ?%s ORDER BY id"
+	existsQuery         = "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)"
 )
 
 type Store struct {
@@ -61,6 +62,28 @@ func New(db *sql.DB) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+func (s *Store) Metadata(entry memory.Entry) *metadata.Store {
+	id, version := entry.ID, strconv.FormatUint(entry.Version, 10)
+
+	return metadata.NewStore(entry.Metadata, func(ctx context.Context, previous, next metadata.Values) error {
+		result, err := s.db.ExecContext(ctx, updateMetadataQuery, next, id, version, previous)
+		if err != nil {
+			return fmt.Errorf("update entry metadata: %w", err)
+		}
+
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+
+		if rows == 0 {
+			return memory.ErrConflict
+		}
+
+		return nil
+	})
+}
+
 func (s *Store) Create(ctx context.Context, entry memory.Entry) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -70,17 +93,12 @@ func (s *Store) Create(ctx context.Context, entry memory.Entry) error {
 		return errors.New("memory entry ID and version are required")
 	}
 
-	metadata, err := json.Marshal(entry.Metadata)
-	if err != nil {
-		return fmt.Errorf("encode memory metadata: %w", err)
-	}
-
 	result, err := s.db.ExecContext(ctx, createQuery,
 		entry.ID,
 		entry.Scope,
 		entry.Content,
 		entry.Source,
-		metadata,
+		entry.Metadata,
 		entry.CreatedAt.Format(time.RFC3339Nano),
 		entry.UpdatedAt.Format(time.RFC3339Nano),
 		strconv.FormatUint(entry.Version, 10),
@@ -114,7 +132,7 @@ func (s *Store) Get(ctx context.Context, id string) (memory.Entry, error) {
 	return entry, nil
 }
 
-func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion uint64) error {
+func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion uint64, previous metadata.Values) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin memory update: %w", err)
@@ -124,21 +142,17 @@ func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion 
 		_ = tx.Rollback()
 	}()
 
-	metadata, err := json.Marshal(entry.Metadata)
-	if err != nil {
-		return fmt.Errorf("encode memory metadata: %w", err)
-	}
-
 	result, err := tx.ExecContext(ctx, updateQuery,
 		entry.Scope,
 		entry.Content,
 		entry.Source,
-		metadata,
+		entry.Metadata,
 		entry.CreatedAt.Format(time.RFC3339Nano),
 		entry.UpdatedAt.Format(time.RFC3339Nano),
 		strconv.FormatUint(entry.Version, 10),
 		entry.ID,
 		strconv.FormatUint(expectedVersion, 10),
+		previous,
 	)
 	if err != nil {
 		return fmt.Errorf("update memory entry: %w", err)
@@ -159,7 +173,7 @@ func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion 
 	return nil
 }
 
-func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64) error {
+func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64, expected ...metadata.Values) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin memory deletion: %w", err)
@@ -169,7 +183,16 @@ func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64) e
 		_ = tx.Rollback()
 	}()
 
-	result, err := tx.ExecContext(ctx, deleteQuery, id, strconv.FormatUint(expectedVersion, 10))
+	query := deleteQuery
+	args := []any{id, strconv.FormatUint(expectedVersion, 10)}
+
+	if len(expected) > 0 {
+		query += " AND metadata = ?"
+
+		args = append(args, expected[0])
+	}
+
+	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("delete memory entry: %w", err)
 	}
@@ -282,7 +305,6 @@ func filters(scopes, ids []string) (string, []any) {
 func scanEntry(row interface{ Scan(...any) error }) (memory.Entry, error) {
 	var (
 		entry                memory.Entry
-		metadata             []byte
 		createdAt, updatedAt string
 	)
 	if err := row.Scan(
@@ -290,16 +312,12 @@ func scanEntry(row interface{ Scan(...any) error }) (memory.Entry, error) {
 		&entry.Scope,
 		&entry.Content,
 		&entry.Source,
-		&metadata,
+		&entry.Metadata,
 		&createdAt,
 		&updatedAt,
 		&entry.Version,
 	); err != nil {
 		return memory.Entry{}, err
-	}
-
-	if err := json.Unmarshal(metadata, &entry.Metadata); err != nil {
-		return memory.Entry{}, fmt.Errorf("decode memory metadata: %w", err)
 	}
 
 	var err error

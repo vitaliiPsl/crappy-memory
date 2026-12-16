@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/vitaliipsl/crappy-memory/memory"
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 	"github.com/vitaliipsl/crappy-memory/source"
 )
@@ -53,9 +54,10 @@ func (e Evidence) supportedBy(text string) bool {
 }
 
 type Memory interface {
+	Metadata(entry memory.Entry) *metadata.Store
+
 	Create(ctx context.Context, scope, content string, options ...memory.EntryOption) (memory.Entry, error)
-	Update(ctx context.Context, id string, expectedVersion uint64, content string, options ...memory.EntryOption) (memory.Entry, error)
-	Delete(ctx context.Context, id string, expectedVersion uint64) error
+	Delete(ctx context.Context, id string, expectedVersion uint64, expected ...metadata.Values) error
 	Get(ctx context.Context, id string) (memory.Entry, error)
 	List(ctx context.Context, filter memory.Filter) (memory.Page, error)
 	Search(ctx context.Context, text string, options ...retrieval.QueryOption) ([]memory.SearchResult, error)
@@ -200,7 +202,7 @@ func (i *Ingestor) revalidateEvidence(ctx context.Context, entry memory.Entry, d
 	}
 
 	if len(remaining) == 0 {
-		if err := i.memory.Delete(ctx, entry.ID, entry.Version); err != nil {
+		if err := i.memory.Delete(ctx, entry.ID, entry.Version, entry.Metadata); err != nil {
 			return fmt.Errorf("delete memory %q: %w", entry.ID, err)
 		}
 
@@ -211,7 +213,7 @@ func (i *Ingestor) revalidateEvidence(ctx context.Context, entry memory.Entry, d
 }
 
 func (i *Ingestor) updateEvidence(ctx context.Context, entry memory.Entry, evidence []Evidence) error {
-	if _, err := i.memory.Update(ctx, entry.ID, entry.Version, entry.Content, memory.WithMetadata(EvidenceKey, evidence)); err != nil {
+	if err := i.memory.Metadata(entry).Update(ctx, EvidenceKey, evidence); err != nil {
 		return fmt.Errorf("update evidence of memory %q: %w", entry.ID, err)
 	}
 

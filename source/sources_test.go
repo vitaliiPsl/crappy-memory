@@ -18,6 +18,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 	"github.com/vitaliipsl/crappy-memory/source"
 	"github.com/vitaliipsl/crappy-memory/source/storage/sqlite"
@@ -361,6 +362,26 @@ func TestSourcesIngestsCreatedDocumentsAfterStoringThem(t *testing.T) {
 	}
 }
 
+func TestSourcesReserveIngestionProgress(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	sources := newSources(newFakeStore())
+
+	if _, err := sources.Create(ctx, "project", "notes", source.WithMetadata(source.IngestedVersionKey, 1)); !errors.Is(err, metadata.ErrReadOnly) {
+		t.Fatal("Create accepted caller-supplied ingestion progress")
+	}
+
+	document, err := sources.Create(ctx, "project", "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sources.Metadata(document).Put(ctx, source.IngestedVersionKey, 1); !errors.Is(err, metadata.ErrReadOnly) {
+		t.Fatal("metadata store accepted caller-supplied ingestion progress")
+	}
+}
+
 func TestSourcesIsolatesIngestorMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -384,7 +405,7 @@ func TestSourcesIsolatesIngestorMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := map[string]json.RawMessage{
+	want := metadata.Values{
 		"path":                    json.RawMessage(`"notes.md"`),
 		"owner":                   json.RawMessage(`"team"`),
 		source.IngestedVersionKey: json.RawMessage("1"),
@@ -1255,6 +1276,8 @@ func (s *fakeStore) Get(_ context.Context, id string) (source.Document, error) {
 		return source.Document{}, source.ErrNotFound
 	}
 
+	document.Metadata = document.Metadata.Clone()
+
 	return document, nil
 }
 
@@ -1298,7 +1321,27 @@ func (s *fakeStore) Create(_ context.Context, document source.Document, chunks [
 	return nil
 }
 
-func (s *fakeStore) Update(_ context.Context, document source.Document, chunks []source.Chunk, expectedVersion uint64) ([]string, error) {
+func (s *fakeStore) Metadata(document source.Document) *metadata.Store {
+	id, version := document.ID, document.Version
+
+	return metadata.NewStore(document.Metadata, func(_ context.Context, previous, next metadata.Values) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		current := s.documents[id]
+		if current.Version != version || !current.Metadata.Equal(previous) {
+			return source.ErrConflict
+		}
+
+		current.Metadata = next.Clone()
+		s.documents[id] = current
+		s.writes++
+
+		return nil
+	})
+}
+
+func (s *fakeStore) Update(_ context.Context, document source.Document, chunks []source.Chunk, expectedVersion uint64, previous metadata.Values) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1306,12 +1349,12 @@ func (s *fakeStore) Update(_ context.Context, document source.Document, chunks [
 		return nil, err
 	}
 
+	if !s.documents[document.ID].Metadata.Equal(previous) {
+		return nil, source.ErrConflict
+	}
+
 	s.writes++
 	s.documents[document.ID] = document
-
-	if chunks == nil {
-		return nil, nil
-	}
 
 	replaced := chunkIDs(s.chunks[document.ID])
 	s.chunks[document.ID] = slices.Clone(chunks)

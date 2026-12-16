@@ -3,13 +3,11 @@ package source
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
 
@@ -86,6 +85,10 @@ func New(store Store, chunker Chunker, options ...Option) *Sources {
 	return s
 }
 
+func (s *Sources) Metadata(document Document) *metadata.Store {
+	return s.store.Metadata(document).WithReadOnly(IngestedVersionKey)
+}
+
 func (s *Sources) Create(ctx context.Context, scope, content string, options ...DocumentOption) (Document, error) {
 	if strings.TrimSpace(scope) == "" || strings.TrimSpace(content) == "" {
 		return Document{}, errors.New("source document scope and content are required")
@@ -152,6 +155,7 @@ func (s *Sources) Update(ctx context.Context, id string, expectedVersion uint64,
 			return err
 		}
 
+		previous := current.Metadata.Clone()
 		if err := applyDocumentOptions(&current, options); err != nil {
 			return err
 		}
@@ -165,7 +169,7 @@ func (s *Sources) Update(ctx context.Context, id string, expectedVersion uint64,
 			return err
 		}
 
-		replaced, err := s.store.Update(ctx, current, chunks, expectedVersion)
+		replaced, err := s.store.Update(ctx, current, chunks, expectedVersion, previous)
 		if err != nil {
 			return err
 		}
@@ -174,7 +178,7 @@ func (s *Sources) Update(ctx context.Context, id string, expectedVersion uint64,
 		added, removed := changedChunks(chunks, replaced)
 		indexCallbacks = s.indexChunks(ctx, added, removed)
 
-		if s.ingestor != nil && string(document.Metadata[IngestedVersionKey]) != strconv.FormatUint(expectedVersion, 10) {
+		if s.ingestor != nil && !document.ingestedAt(expectedVersion) {
 			added = chunks
 		}
 
@@ -206,12 +210,12 @@ func (s *Sources) Delete(ctx context.Context, id string, expectedVersion uint64)
 			}
 
 			if _, found := document.Metadata[IngestedVersionKey]; found {
-				document.Metadata = maps.Clone(document.Metadata)
-				delete(document.Metadata, IngestedVersionKey)
-
-				if _, err := s.store.Update(ctx, document, nil, expectedVersion); err != nil {
+				progress := s.store.Metadata(document)
+				if err := progress.Delete(ctx, IngestedVersionKey); err != nil {
 					return err
 				}
+
+				document.Metadata = progress.Values()
 			}
 
 			if err := s.ingestor.Ingest(ctx, document.clone(), nil, nil); err != nil {
@@ -376,7 +380,7 @@ func (s *Sources) loadCandidates(ctx context.Context, candidates []retrieval.Can
 }
 
 func (s *Sources) reconcileDocument(ctx context.Context, document Document) error {
-	if string(document.Metadata[IngestedVersionKey]) == strconv.FormatUint(document.Version, 10) {
+	if document.ingestedAt(document.Version) {
 		return nil
 	}
 
@@ -422,16 +426,12 @@ func (s *Sources) ingest(ctx context.Context, document *Document, chunks, added 
 		return fmt.Errorf("ingest source document %q at version %d: %w", document.ID, document.Version, err)
 	}
 
-	completed := *document
-	completed.Metadata = make(map[string]json.RawMessage, len(document.Metadata)+1)
-	maps.Copy(completed.Metadata, document.Metadata)
-	completed.Metadata[IngestedVersionKey] = json.RawMessage(strconv.FormatUint(document.Version, 10))
-
-	if _, err := s.store.Update(ctx, completed, nil, document.Version); err != nil {
+	progress := s.store.Metadata(*document)
+	if err := progress.Put(ctx, IngestedVersionKey, document.Version); err != nil {
 		return fmt.Errorf("record ingestion of source document %q at version %d: %w", document.ID, document.Version, err)
 	}
 
-	*document = completed
+	document.Metadata = progress.Values()
 
 	return nil
 }

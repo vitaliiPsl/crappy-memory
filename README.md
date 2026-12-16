@@ -95,6 +95,8 @@ err = memories.Delete(ctx, updated.ID, updated.Version)
 
 Updates and deletes take the current version and return `ErrConflict` when it is stale or `ErrNotFound` when the entry is gone. `Get` reads one entry. `List` pages through entries in ID order, filtered by scopes or IDs; pass `page.NextID` as `AfterID` for the next page.
 
+Use `memories.Metadata(entry)` or `sources.Metadata(document)` to edit a snapshot. It supports `Get`, `Create`, `Update`, `Put` (create or replace), and `Delete`. Writes persist immediately and update the snapshot. The original Go value, content version, timestamps, chunks, and indexes stay unchanged. On `ErrConflict`, reload the entry or document and open a fresh snapshot.
+
 ## Storage
 
 | Store  | Package          | Persistence                                       |
@@ -155,7 +157,7 @@ Vectors live in memory (`index/vector/storage/inmemory`) or in a SQLite table (`
 
 ## Sources
 
-Sources keep documents as received and search them by passage. A document works like an entry: content in a scope, with JSON metadata, timestamps, and a version, under a UUIDv7 ID. Every write chunks the content, stores the document and its chunks in one transaction, then indexes only the passages that changed.
+Sources store documents and their chunks in one transaction. Content updates reindex only changed passages.
 
 ```go
 store, err := sourcesqlite.New(db)

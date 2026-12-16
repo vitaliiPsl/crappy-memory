@@ -5,6 +5,7 @@ import (
 	"errors"
 	"iter"
 
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
 
@@ -15,10 +16,12 @@ var (
 )
 
 type Store interface {
+	Metadata(document Document) *metadata.Store
+
 	Get(ctx context.Context, id string) (Document, error)
 	List(ctx context.Context, filter Filter) (Page, error)
 	Create(ctx context.Context, document Document, chunks []Chunk) error
-	Update(ctx context.Context, document Document, chunks []Chunk, expectedVersion uint64) (replaced []string, err error)
+	Update(ctx context.Context, document Document, chunks []Chunk, expectedVersion uint64, previous metadata.Values) (replaced []string, err error)
 	Delete(ctx context.Context, id string, expectedVersion uint64) (removed []string, err error)
 	Chunks(ctx context.Context, filter ChunkFilter) (ChunkPage, error)
 }

@@ -1,7 +1,6 @@
 package json
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/vitaliipsl/crappy-memory/memory"
+	"github.com/vitaliipsl/crappy-memory/metadata"
 )
 
 var _ memory.Store = (*Store)(nil)
@@ -77,6 +77,28 @@ func New(path string) (*Store, error) {
 	return store, nil
 }
 
+func (s *Store) Metadata(entry memory.Entry) *metadata.Store {
+	id, version := entry.ID, entry.Version
+
+	return metadata.NewStore(entry.Metadata, func(ctx context.Context, previous, next metadata.Values) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		current, found := s.entries[id]
+		if !found || current.Version != version || !current.Metadata.Equal(previous) {
+			return memory.ErrConflict
+		}
+
+		current.Metadata = next
+
+		return s.save(ctx, current)
+	})
+}
+
 func (s *Store) Create(ctx context.Context, entry memory.Entry) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -93,19 +115,7 @@ func (s *Store) Create(ctx context.Context, entry memory.Entry) error {
 		return memory.ErrAlreadyExists
 	}
 
-	entry = copyEntry(entry)
-
-	entries := maps.Clone(s.entries)
-	entries[entry.ID] = entry
-
-	if err := s.write(ctx, entries); err != nil {
-		return err
-	}
-
-	s.entries = entries
-	s.addToScope(entry)
-
-	return s.sync()
+	return s.save(ctx, entry)
 }
 
 func (s *Store) Get(ctx context.Context, id string) (memory.Entry, error) {
@@ -124,7 +134,7 @@ func (s *Store) Get(ctx context.Context, id string) (memory.Entry, error) {
 	return copyEntry(entry), nil
 }
 
-func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion uint64) error {
+func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion uint64, expected metadata.Values) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -137,7 +147,7 @@ func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion 
 		return memory.ErrNotFound
 	}
 
-	if previous.Version != expectedVersion {
+	if previous.Version != expectedVersion || !previous.Metadata.Equal(expected) {
 		return memory.ErrConflict
 	}
 
@@ -145,23 +155,10 @@ func (s *Store) Update(ctx context.Context, entry memory.Entry, expectedVersion 
 		return errors.New("replacement memory entry version must increase")
 	}
 
-	entry = copyEntry(entry)
-
-	entries := maps.Clone(s.entries)
-	entries[entry.ID] = entry
-
-	if err := s.write(ctx, entries); err != nil {
-		return err
-	}
-
-	s.entries = entries
-	s.removeFromScope(previous)
-	s.addToScope(entry)
-
-	return s.sync()
+	return s.save(ctx, entry)
 }
 
-func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64) error {
+func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64, expected ...metadata.Values) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -174,7 +171,7 @@ func (s *Store) Delete(ctx context.Context, id string, expectedVersion uint64) e
 		return memory.ErrNotFound
 	}
 
-	if entry.Version != expectedVersion {
+	if entry.Version != expectedVersion || (len(expected) > 0 && !entry.Metadata.Equal(expected[0])) {
 		return memory.ErrConflict
 	}
 
@@ -231,6 +228,27 @@ func (s *Store) List(ctx context.Context, filter memory.Filter) (memory.Page, er
 	}
 
 	return page, nil
+}
+
+func (s *Store) save(ctx context.Context, entry memory.Entry) error {
+	entries := maps.Clone(s.entries)
+	entries[entry.ID] = copyEntry(entry)
+
+	if err := s.write(ctx, entries); err != nil {
+		return err
+	}
+
+	previous, found := s.entries[entry.ID]
+	s.entries = entries
+
+	if !found {
+		s.addToScope(entry)
+	} else if previous.Scope != entry.Scope {
+		s.removeFromScope(previous)
+		s.addToScope(entry)
+	}
+
+	return s.sync()
 }
 
 func (s *Store) matchingIDs(filter memory.Filter) []string {
@@ -319,16 +337,7 @@ func (s *Store) sync() error {
 }
 
 func copyEntry(entry memory.Entry) memory.Entry {
-	if entry.Metadata == nil {
-		return entry
-	}
-
-	metadata := make(map[string]json.RawMessage, len(entry.Metadata))
-	for key, value := range entry.Metadata {
-		metadata[key] = bytes.Clone(value)
-	}
-
-	entry.Metadata = metadata
+	entry.Metadata = entry.Metadata.Clone()
 
 	return entry
 }

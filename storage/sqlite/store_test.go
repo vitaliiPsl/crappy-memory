@@ -53,7 +53,7 @@ func TestStorePersistsEntries(t *testing.T) {
 	want.UpdatedAt = createdAt.Add(time.Hour)
 	want.Version++
 
-	if err := store.Update(ctx, want, want.Version-1); err != nil {
+	if err := store.Update(ctx, want, want.Version-1, want.Metadata); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,7 +135,7 @@ func TestStoreRejectsStaleAndMissingWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.Update(t.Context(), memory.Entry{ID: "entry", Content: "stale", Version: 3}, 1); !errors.Is(err, memory.ErrConflict) {
+	if err := store.Update(t.Context(), memory.Entry{ID: "entry", Content: "stale", Version: 3}, 1, nil); !errors.Is(err, memory.ErrConflict) {
 		t.Fatalf("Update(stale) error = %v, want ErrConflict", err)
 	}
 
@@ -143,7 +143,7 @@ func TestStoreRejectsStaleAndMissingWrites(t *testing.T) {
 		t.Fatalf("Delete(stale) error = %v, want ErrConflict", err)
 	}
 
-	if err := store.Update(t.Context(), memory.Entry{ID: "missing", Version: 2}, 1); !errors.Is(err, memory.ErrNotFound) {
+	if err := store.Update(t.Context(), memory.Entry{ID: "missing", Version: 2}, 1, nil); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
 	}
 
@@ -183,7 +183,7 @@ func TestStoreConditionalWritesAcrossConnections(t *testing.T) {
 		{
 			name: "update",
 			write: func(ctx context.Context, store memory.Store) error {
-				return store.Update(ctx, memory.Entry{ID: "shared", Content: "updated", Version: 2}, 1)
+				return store.Update(ctx, memory.Entry{ID: "shared", Content: "updated", Version: 2}, 1, nil)
 			},
 			want: memory.ErrConflict,
 		},
@@ -255,7 +255,7 @@ func TestStoreFailedWritesPreserveEntries(t *testing.T) {
 			name:    "update",
 			trigger: "BEFORE UPDATE",
 			write: func(ctx context.Context) error {
-				return store.Update(ctx, memory.Entry{ID: "entry", Scope: "changed", Content: "replacement", Version: 2}, 1)
+				return store.Update(ctx, memory.Entry{ID: "entry", Scope: "changed", Content: "replacement", Version: 2}, 1, nil)
 			},
 		},
 		{

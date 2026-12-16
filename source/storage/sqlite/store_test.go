@@ -58,7 +58,7 @@ func TestStorePersistsDocumentsWithTheirChunks(t *testing.T) {
 	}
 }
 
-func TestStoreUpdatePreservesChunksWhenNil(t *testing.T) {
+func TestStoreMetadataPreservesDocumentAndChunks(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
@@ -70,9 +70,22 @@ func TestStoreUpdatePreservesChunksWhenNil(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	document.Metadata = map[string]json.RawMessage{"path": json.RawMessage(`"notes.md"`)}
-	if replaced, err := store.Update(ctx, document, nil, 1); err != nil || len(replaced) != 0 {
-		t.Fatalf("metadata update replaced %v chunks, error = %v", replaced, err)
+	fields := store.Metadata(document)
+	if err := fields.Create(ctx, "path", "notes.md"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Metadata(document).Put(ctx, "path", "stale.md"); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("stale metadata write = %v, want ErrConflict", err)
+	}
+
+	if _, err := store.Update(ctx, newDocument("notes", 2, "stale"), nil, 1, document.Metadata); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("stale content update = %v, want ErrConflict", err)
+	}
+
+	document.Metadata = fields.Values()
+	if got, err := fields.Get("path"); err != nil || string(got) != `"notes.md"` {
+		t.Fatalf("Get() = %s, %v", got, err)
 	}
 
 	if got, err := store.Get(ctx, document.ID); err != nil || !reflect.DeepEqual(got, document) {
@@ -123,9 +136,13 @@ func TestStoreUpdateReplacesTheWholeChunkSet(t *testing.T) {
 		{ID: "kept", DocumentID: "doc", Scope: "project", Position: 1, Location: "moved", Content: "kept"},
 	}
 
-	replaced, err := store.Update(ctx, newDocument("doc", 2, "new"), replacement, 1)
+	replaced, err := store.Update(ctx, newDocument("doc", 2, "new"), replacement, 1, nil)
 	if err != nil || !slices.Equal(replaced, []string{"dropped", "kept"}) {
 		t.Fatalf("Update() = %v, %v, want the previous chunk IDs", replaced, err)
+	}
+
+	if err := store.Metadata(newDocument("doc", 1, "old")).Put(ctx, "progress", 1); !errors.Is(err, source.ErrConflict) {
+		t.Fatalf("metadata for a previous version = %v, want ErrConflict", err)
 	}
 
 	page, err := store.Chunks(ctx, source.ChunkFilter{})
@@ -138,7 +155,7 @@ func TestStoreUpdateReplacesTheWholeChunkSet(t *testing.T) {
 		t.Fatalf("Get() = %+v, %v, want the updated document", got, err)
 	}
 
-	replaced, err = store.Update(ctx, newDocument("doc", 2, "empty"), []source.Chunk{}, 2)
+	replaced, err = store.Update(ctx, newDocument("doc", 3, "empty"), nil, 2, nil)
 	if err != nil || !slices.Equal(replaced, []string{"added", "kept"}) {
 		t.Fatalf("Update(empty chunks) = %v, %v, want all previous chunk IDs", replaced, err)
 	}
@@ -159,16 +176,20 @@ func TestStoreUpdateChecksExpectedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := store.Update(ctx, newDocument("doc", 3, "new"), nil, 2); !errors.Is(err, source.ErrConflict) {
+	if _, err := store.Update(ctx, newDocument("doc", 1, "new"), nil, 1, nil); err == nil {
+		t.Fatal("Update() accepted a replacement at the same version")
+	}
+
+	if _, err := store.Update(ctx, newDocument("doc", 3, "new"), nil, 2, nil); !errors.Is(err, source.ErrConflict) {
 		t.Fatalf("Update(stale version) error = %v, want ErrConflict", err)
 	}
 
-	if _, err := store.Update(ctx, newDocument("missing", 2, "new"), nil, 1); !errors.Is(err, source.ErrNotFound) {
+	if _, err := store.Update(ctx, newDocument("missing", 2, "new"), nil, 1, nil); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
 	}
 
 	duplicate := source.Chunk{ID: "same", DocumentID: "doc", Scope: "project", Content: "new"}
-	if _, err := store.Update(ctx, newDocument("doc", 2, "new"), []source.Chunk{duplicate, duplicate}, 1); err == nil {
+	if _, err := store.Update(ctx, newDocument("doc", 2, "new"), []source.Chunk{duplicate, duplicate}, 1, nil); err == nil {
 		t.Fatal("Update(duplicate chunk IDs) error = nil")
 	}
 

@@ -81,7 +81,7 @@ func TestDeduplicationKeepsRemainingSupportAfterRemovingRepeatedPassage(t *testi
 		t.Fatalf("similar memory queries = %q, want the repeated fact searched once", got)
 	}
 
-	want := []update{{id: "backup", version: 2, evidence: []ingestion.Evidence{
+	want := []update{{id: "backup", version: 1, evidence: []ingestion.Evidence{
 		{DocumentID: "notes", Quotes: []string{"Backups run every day."}},
 		{DocumentID: "notes", Quotes: []string{"Daily backups are required."}},
 	}}}

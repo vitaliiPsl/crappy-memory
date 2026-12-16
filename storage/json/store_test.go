@@ -48,7 +48,7 @@ func TestStorePersistsVersionedEntries(t *testing.T) {
 	want.UpdatedAt = createdAt.Add(time.Hour)
 	want.Version++
 
-	if err := store.Update(ctx, want, 7); err != nil {
+	if err := store.Update(ctx, want, 7, want.Metadata); err != nil {
 		t.Fatal(err)
 	}
 
@@ -179,7 +179,7 @@ func TestStoreConcurrentConditionalWrites(t *testing.T) {
 			candidate.Content = fmt.Sprintf("writer %d", index)
 			candidate.Version++
 
-			err := store.Update(ctx, candidate, original.Version)
+			err := store.Update(ctx, candidate, original.Version, original.Metadata)
 			switch {
 			case err == nil:
 				successes.Add(1)
@@ -210,7 +210,7 @@ func TestStoreConcurrentConditionalWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.Update(ctx, updated, updated.Version); !errors.Is(err, memory.ErrNotFound) {
+	if err := store.Update(ctx, updated, updated.Version, updated.Metadata); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("Update(deleted) error = %v, want ErrNotFound", err)
 	}
 
@@ -300,7 +300,7 @@ func TestStoreCanceledOperationsPreserveEntries(t *testing.T) {
 		t.Fatalf("Get() error = %v, want context.Canceled", err)
 	}
 
-	if err := store.Update(ctx, original, original.Version); !errors.Is(err, context.Canceled) {
+	if err := store.Update(ctx, original, original.Version, original.Metadata); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Update() error = %v, want context.Canceled", err)
 	}
 
@@ -372,7 +372,7 @@ func TestStoreFailedWritesPreserveVersionsAndScopes(t *testing.T) {
 	candidate.Content = "replacement"
 	candidate.Version++
 
-	if err := store.Update(ctx, candidate, original.Version); err == nil {
+	if err := store.Update(ctx, candidate, original.Version, original.Metadata); err == nil {
 		t.Fatal("Update() succeeded when the document could not be replaced")
 	}
 

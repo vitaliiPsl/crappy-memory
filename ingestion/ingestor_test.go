@@ -17,6 +17,7 @@ import (
 	"github.com/vitaliipsl/crappy-memory/index/bm25"
 	"github.com/vitaliipsl/crappy-memory/ingestion"
 	"github.com/vitaliipsl/crappy-memory/memory"
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 	"github.com/vitaliipsl/crappy-memory/source"
 	"github.com/vitaliipsl/crappy-memory/source/chunking/recursive"
@@ -167,8 +168,8 @@ func TestIngestorAddsNewQuotesToTheEvidenceOfFactsMemoryHolds(t *testing.T) {
 	assertRemembered(t, memories, []remembered{})
 
 	want := []update{
-		{id: "window", version: 2, evidence: []ingestion.Evidence{{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}}, {DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}}}},
-		{id: "window", version: 3, evidence: []ingestion.Evidence{
+		{id: "window", version: 1, evidence: []ingestion.Evidence{{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}}, {DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}}}},
+		{id: "window", version: 1, evidence: []ingestion.Evidence{
 			{DocumentID: "runbook", Quotes: []string{"Up to 90 days."}},
 			{DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}},
 			{DocumentID: "readme", Quotes: []string{"Refunds for 90 days."}},
@@ -219,11 +220,11 @@ func TestIngestorMovesRewordedFactsToTheirNewQuotes(t *testing.T) {
 	assertRemembered(t, memories, []remembered{})
 
 	want := []update{
-		{id: "window", version: 2, evidence: []ingestion.Evidence{
+		{id: "window", version: 1, evidence: []ingestion.Evidence{
 			{DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}},
 			{DocumentID: "readme", Quotes: []string{"Refunds are allowed for 90 days."}},
 		}},
-		{id: "window", version: 3, evidence: quoted("readme", "Refunds are allowed for 90 days.")},
+		{id: "window", version: 1, evidence: quoted("readme", "Refunds are allowed for 90 days.")},
 	}
 	if got := updated(t, memories); !reflect.DeepEqual(got, want) || len(memories.deleted) != 0 {
 		t.Fatalf("updates = %+v, deleted = %q, want %+v", got, memories.deleted, want)
@@ -253,7 +254,7 @@ func TestIngestorDropsEvidenceWhenAnyRequiredQuoteDisappears(t *testing.T) {
 	}
 
 	want := []update{
-		{id: "shared", version: 2, evidence: quoted("runbook", "Elsewhere.")},
+		{id: "shared", version: 1, evidence: quoted("runbook", "Elsewhere.")},
 	}
 	if got := updated(t, memories); !reflect.DeepEqual(got, want) || !slices.Equal(memories.deleted, []string{"gone", "partly"}) {
 		t.Fatalf("updates = %+v, deleted = %q, want %+v and both entries left without evidence removed", got, memories.deleted, want)
@@ -278,7 +279,7 @@ func TestIngestorDropsEveryQuoteOfDocumentsWithoutChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []update{{id: "shared", version: 2, evidence: quoted("runbook", "Kept.")}}
+	want := []update{{id: "shared", version: 1, evidence: quoted("runbook", "Kept.")}}
 	if got := updated(t, memories); !reflect.DeepEqual(got, want) || !slices.Equal(memories.deleted, []string{"gone"}) {
 		t.Fatalf("updates = %+v, deleted = %q, want %+v and the entry only notes supported", got, memories.deleted, want)
 	}
@@ -696,30 +697,25 @@ func (m *fakeMemory) Get(_ context.Context, id string) (memory.Entry, error) {
 	return m.stored[id], nil
 }
 
-func (m *fakeMemory) Update(_ context.Context, id string, expectedVersion uint64, content string, options ...memory.EntryOption) (memory.Entry, error) {
-	if m.updateErr != nil {
-		return memory.Entry{}, m.updateErr
-	}
+func (m *fakeMemory) Metadata(entry memory.Entry) *metadata.Store {
+	id, version := entry.ID, entry.Version
 
-	entry := m.stored[id]
-	if entry.Version != expectedVersion {
-		return memory.Entry{}, memory.ErrConflict
-	}
-
-	entry.Content = content
-	entry.Metadata = maps.Clone(entry.Metadata)
-	entry.Version++
-
-	for _, option := range options {
-		if err := option(&entry); err != nil {
-			return memory.Entry{}, err
+	return metadata.NewStore(entry.Metadata, func(_ context.Context, previous, next metadata.Values) error {
+		if m.updateErr != nil {
+			return m.updateErr
 		}
-	}
 
-	m.stored[id] = entry
-	m.updates = append(m.updates, entry)
+		current := m.stored[id]
+		if current.Version != version || !current.Metadata.Equal(previous) {
+			return memory.ErrConflict
+		}
 
-	return entry, nil
+		current.Metadata = next.Clone()
+		m.stored[id] = current
+		m.updates = append(m.updates, current)
+
+		return nil
+	})
 }
 
 func (m *fakeMemory) List(_ context.Context, filter memory.Filter) (memory.Page, error) {
@@ -746,12 +742,12 @@ func (m *fakeMemory) List(_ context.Context, filter memory.Filter) (memory.Page,
 	return page, nil
 }
 
-func (m *fakeMemory) Delete(_ context.Context, id string, expectedVersion uint64) error {
+func (m *fakeMemory) Delete(_ context.Context, id string, expectedVersion uint64, expected ...metadata.Values) error {
 	if m.deleteErr != nil {
 		return m.deleteErr
 	}
 
-	if m.stored[id].Version != expectedVersion {
+	if m.stored[id].Version != expectedVersion || !m.stored[id].Metadata.Equal(expected[0]) {
 		return memory.ErrConflict
 	}
 

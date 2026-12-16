@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
 
@@ -17,12 +18,6 @@ var ErrRetrieverRequired = errors.New("memory search requires a retriever")
 type SearchResult struct {
 	Entry Entry   `json:"entry"`
 	Score float64 `json:"score"`
-}
-
-type Memory struct {
-	store     Store
-	indexers  []indexer
-	retriever retrieval.Retriever
 }
 
 type indexer struct {
@@ -44,6 +39,12 @@ func WithRetriever(retriever retrieval.Retriever) Option {
 	}
 }
 
+type Memory struct {
+	store     Store
+	indexers  []indexer
+	retriever retrieval.Retriever
+}
+
 func New(store Store, options ...Option) *Memory {
 	m := &Memory{store: store}
 	for _, option := range options {
@@ -51,6 +52,10 @@ func New(store Store, options ...Option) *Memory {
 	}
 
 	return m
+}
+
+func (m *Memory) Metadata(entry Entry) *metadata.Store {
+	return m.store.Metadata(entry)
 }
 
 func (m *Memory) Create(ctx context.Context, scope, content string, options ...EntryOption) (Entry, error) {
@@ -92,6 +97,7 @@ func (m *Memory) Update(ctx context.Context, id string, expectedVersion uint64, 
 		return Entry{}, err
 	}
 
+	previous := entry.Metadata.Clone()
 	if err := applyEntryOptions(&entry, options); err != nil {
 		return Entry{}, err
 	}
@@ -100,7 +106,7 @@ func (m *Memory) Update(ctx context.Context, id string, expectedVersion uint64, 
 	entry.UpdatedAt = time.Now().UTC()
 	entry.Version = expectedVersion + 1
 
-	if err := m.store.Update(ctx, entry, expectedVersion); err != nil {
+	if err := m.store.Update(ctx, entry, expectedVersion, previous); err != nil {
 		return Entry{}, err
 	}
 
@@ -109,8 +115,8 @@ func (m *Memory) Update(ctx context.Context, id string, expectedVersion uint64, 
 	return entry, nil
 }
 
-func (m *Memory) Delete(ctx context.Context, id string, expectedVersion uint64) error {
-	err := m.store.Delete(ctx, id, expectedVersion)
+func (m *Memory) Delete(ctx context.Context, id string, expectedVersion uint64, expected ...metadata.Values) error {
+	err := m.store.Delete(ctx, id, expectedVersion, expected...)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}

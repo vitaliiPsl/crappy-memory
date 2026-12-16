@@ -5,6 +5,7 @@ import (
 	"errors"
 	"iter"
 
+	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
 )
 
@@ -15,11 +16,13 @@ var (
 )
 
 type Store interface {
+	Metadata(entry Entry) *metadata.Store
+
 	Get(ctx context.Context, id string) (Entry, error)
 	List(ctx context.Context, filter Filter) (Page, error)
 	Create(ctx context.Context, entry Entry) error
-	Update(ctx context.Context, entry Entry, expectedVersion uint64) error
-	Delete(ctx context.Context, id string, expectedVersion uint64) error
+	Update(ctx context.Context, entry Entry, expectedVersion uint64, previous metadata.Values) error
+	Delete(ctx context.Context, id string, expectedVersion uint64, expected ...metadata.Values) error
 }
 
 func Items(ctx context.Context, store Store) iter.Seq2[retrieval.Item, error] {
