@@ -209,6 +209,7 @@ With ingestion enabled, `Delete` clears the ingestion marker and removes evidenc
 ## Consistency
 
 - Build indexes while writes are paused. Use one `Memory` or `Sources` instance per store.
+- Share one `Ingestor` across documents. It serializes ingestion within each scope, including model calls. Different scopes can run concurrently.
 - Content writes and deletes for one ID run serially through indexing. A slow embedding delays the next write to that ID. Other IDs, reads and metadata edits can proceed independently.
 - The store commits before indexing. Index failures go to the configured handlers after the lock is released. Rebuild indexes to repair missed changes.
 - Databases, embedders, and HTTP clients you pass in stay yours to configure and close.

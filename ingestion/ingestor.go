@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vitaliipsl/crappy-memory/keylock"
 	"github.com/vitaliipsl/crappy-memory/memory"
 	"github.com/vitaliipsl/crappy-memory/metadata"
 	"github.com/vitaliipsl/crappy-memory/retrieval"
@@ -80,6 +81,7 @@ type Ingestor struct {
 
 	memory Memory
 	model  Model
+	locks  *keylock.Locker
 }
 
 func New(memory Memory, model Model, options ...Option) (*Ingestor, error) {
@@ -87,6 +89,7 @@ func New(memory Memory, model Model, options ...Option) (*Ingestor, error) {
 		windowSize: DefaultWindowSize,
 		memory:     memory,
 		model:      model,
+		locks:      keylock.New(),
 	}
 	for _, option := range options {
 		option(ingestor)
@@ -100,6 +103,12 @@ func New(memory Memory, model Model, options ...Option) (*Ingestor, error) {
 }
 
 func (i *Ingestor) Ingest(ctx context.Context, document source.Document, chunks, added []source.Chunk) error {
+	return i.locks.With(ctx, document.Scope, func() error {
+		return i.ingest(ctx, document, chunks, added)
+	})
+}
+
+func (i *Ingestor) ingest(ctx context.Context, document source.Document, chunks, added []source.Chunk) error {
 	if err := i.invalidate(ctx, document, chunks); err != nil {
 		return err
 	}

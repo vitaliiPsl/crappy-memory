@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	_ "modernc.org/sqlite"
 
@@ -479,6 +480,97 @@ func TestIngestorSkipsLearningWhenInvalidationFails(t *testing.T) {
 	}
 }
 
+func TestIngestorSerializesDocumentsInTheSameScope(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const fact = "Backups run nightly."
+
+		memories := newFakeMemory(stored(t, "backups", fact, quoted("old", fact)...))
+		memories.similar = map[string][]string{fact: {"backups"}}
+		model := newFakeModel(
+			`{"facts":[{"content":"Backups run nightly.","quotes":["Backups run nightly."]}]}`,
+			`{"duplicates":[{"fact":1,"memory":1}]}`,
+		)
+		resume := make(chan struct{})
+		model.replies[0].wait = resume
+		ingestor := newIngestor(t, memories, model)
+		chunks := []source.Chunk{{ID: "a", Content: fact}}
+		learning := make(chan error, 1)
+
+		go func() {
+			learning <- ingestor.Ingest(t.Context(), source.Document{ID: "new", Scope: "project"}, chunks, chunks)
+		}()
+
+		synctest.Wait()
+
+		removing := make(chan error, 1)
+		go func() {
+			removing <- ingestor.Ingest(t.Context(), source.Document{ID: "old", Scope: "project"}, nil, nil)
+		}()
+
+		synctest.Wait()
+
+		if len(memories.deleted) != 0 {
+			t.Error("removed the last support while another document was learning the same fact")
+		}
+
+		close(resume)
+
+		if err := errors.Join(<-learning, <-removing); err != nil {
+			t.Fatal(err)
+		}
+
+		want := stored(t, "backups", fact, quoted("new", fact)...)
+		if !reflect.DeepEqual(memories.stored["backups"], want) || len(memories.entries) != 0 {
+			t.Fatalf("stored = %+v, created = %+v, want the original memory supported by the new document", memories.stored, memories.entries)
+		}
+	})
+}
+
+func TestIngestorOnlyBlocksTheBusyScope(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		resume := make(chan struct{})
+		model := newFakeModel(`{"facts":[]}`, `{"facts":[]}`)
+		model.replies[0].wait = resume
+		ingestor := newIngestor(t, newFakeMemory(), model)
+		chunks := []source.Chunk{{ID: "a", Content: "Notes."}}
+		first := make(chan error, 1)
+
+		go func() {
+			first <- ingestor.Ingest(t.Context(), source.Document{ID: "first", Scope: "project"}, chunks, chunks)
+		}()
+
+		synctest.Wait()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		waiting := make(chan error, 1)
+
+		go func() {
+			waiting <- ingestor.Ingest(ctx, source.Document{ID: "second", Scope: "project"}, nil, nil)
+		}()
+
+		synctest.Wait()
+		cancel()
+
+		if err := <-waiting; !errors.Is(err, context.Canceled) {
+			t.Errorf("waiting ingestion = %v, want cancellation", err)
+		}
+
+		if err := ingestor.Ingest(t.Context(), source.Document{ID: "other", Scope: "personal"}, chunks, chunks); err != nil {
+			t.Error(err)
+		}
+
+		close(resume)
+
+		if err := <-first; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestIngestorReplaysPartialMemoryWrites(t *testing.T) {
 	t.Parallel()
 
@@ -805,6 +897,7 @@ type generation struct {
 type reply struct {
 	content string
 	err     error
+	wait    <-chan struct{}
 }
 
 type fakeModel struct {
@@ -823,7 +916,11 @@ func newFakeModel(responses ...string) *fakeModel {
 
 func (m *fakeModel) Generate(_ context.Context, system, prompt string, schema json.RawMessage) (string, error) {
 	m.calls = append(m.calls, generation{system: system, prompt: prompt, schema: schema})
+
 	reply := m.replies[len(m.calls)-1]
+	if reply.wait != nil {
+		<-reply.wait
+	}
 
 	return reply.content, reply.err
 }
