@@ -101,13 +101,13 @@ func TestEvaluateScenarioReplacesFactWhenItsContextChanges(t *testing.T) {
 		return `{"facts":[{"content":"Refunds are allowed within 60 days of settlement.","quotes":["Refunds are allowed within 60 days.","The period starts at settlement."]}]}`
 	})
 
-	result, err := evaluateScenario(t.Context(), scenario, model, nil, 300, ingestion.DefaultWindowSize)
+	result, err := evaluateScenario(t.Context(), scenario, model, searchConfig{}, 300, ingestion.DefaultWindowSize)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if result.Found != 1 || result.Entries != 1 || result.Outdated != 0 || result.Supported != 1 || result.Calls != 3 {
-		t.Fatalf("evaluation = %+v, want only the 60-day rule after two extractions and one duplicate judgment", result)
+	if result.Found != 1 || result.Entries != 1 || result.Outdated != 0 || result.Supported != 1 || result.Calls != 2 {
+		t.Fatalf("evaluation = %+v, want only the 60-day rule after two extractions and no duplicate judgment", result)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestEvaluateScenarioIngestsEveryStep(t *testing.T) {
 		return `{"facts":[{"content":"Refunds are allowed within 90 days.","quotes":["Refunds are allowed within 90 days."]},{"content":"Thanks for reading.","quotes":["Thanks for reading"]}]}`
 	})
 
-	result, err := evaluateScenario(t.Context(), scenario, model, nil, 300, ingestion.DefaultWindowSize)
+	result, err := evaluateScenario(t.Context(), scenario, model, searchConfig{}, 300, ingestion.DefaultWindowSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestEvaluateScenarioDeletesDocuments(t *testing.T) {
 		return `{"facts":[{"content":"Backups run at 02:00 UTC.","quotes":["Backups run at 02:00 UTC."]}]}`
 	})
 
-	result, err := evaluateScenario(t.Context(), scenario, model, nil, 300, ingestion.DefaultWindowSize)
+	result, err := evaluateScenario(t.Context(), scenario, model, searchConfig{}, 300, ingestion.DefaultWindowSize)
 	if err != nil {
 		t.Fatal(err)
 	}

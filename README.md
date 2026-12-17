@@ -200,7 +200,7 @@ err = sources.Reconcile(ctx)
 
 The ingestor groups added passages into windows of up to 12,000 characters, including neighboring passages for context. The model returns each fact with the quotes needed to support it. Every quote must match a passage, ignoring case, spacing, and backticks. At least one must come from an added passage. The ingestor searches memory for each fact and asks the model to judge potential duplicates in one call per window.
 
-Each record in an entry's `evidence` metadata holds one document ID and a set of quotes that together support the fact. A fact can have several independent records, even from one document. After learning, the ingestor removes any record that lost a required quote. Deleting a document removes all its records. A derived entry is deleted when it loses its last record. Entries saved without evidence stay untouched.
+Each `evidence` record is one independent justification from a document. Before learning, the ingestor removes records that lost any required quote, or all records from a deleted document. Losing the last record deletes the entry, even if extraction later fails. Relearning it creates a new ID. Entries saved without evidence stay untouched.
 
 Create and update persist first and report ingestion failures through the handler. `Reconcile` pauses writes, retries unfinished documents (including those saved without an ingestor), and returns errors directly. Retries can repeat model calls. Memory needs a retriever for deduplication.
 

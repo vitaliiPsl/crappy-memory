@@ -100,13 +100,17 @@ func New(memory Memory, model Model, options ...Option) (*Ingestor, error) {
 }
 
 func (i *Ingestor) Ingest(ctx context.Context, document source.Document, chunks, added []source.Chunk) error {
+	if err := i.invalidate(ctx, document, chunks); err != nil {
+		return err
+	}
+
 	for _, window := range i.splitIntoWindows(chunks, added) {
 		if err := i.learn(ctx, document, withContext(chunks, window), window); err != nil {
 			return err
 		}
 	}
 
-	return i.dropStaleEvidence(ctx, document, chunks)
+	return nil
 }
 
 func (i *Ingestor) learn(ctx context.Context, document source.Document, passages, added []source.Chunk) error {
@@ -164,7 +168,7 @@ func (i *Ingestor) addEvidence(ctx context.Context, id string, added []Evidence)
 	return i.updateEvidence(ctx, entry, merged)
 }
 
-func (i *Ingestor) dropStaleEvidence(ctx context.Context, document source.Document, chunks []source.Chunk) error {
+func (i *Ingestor) invalidate(ctx context.Context, document source.Document, chunks []source.Chunk) error {
 	text := joinContents(chunks)
 	filter := memory.Filter{Scopes: []string{document.Scope}}
 

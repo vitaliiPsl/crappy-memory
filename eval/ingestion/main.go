@@ -14,7 +14,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/vitaliipsl/crappy-memory/index/vector"
 	embedding "github.com/vitaliipsl/crappy-memory/index/vector/embedding/ollama"
 	"github.com/vitaliipsl/crappy-memory/ingestion"
 	generation "github.com/vitaliipsl/crappy-memory/ingestion/ollama"
@@ -27,6 +26,7 @@ func main() {
 }
 
 type report struct {
+	Search         string       `json:"search"`
 	DatasetSHA256  string       `json:"dataset_sha256"`
 	Model          string       `json:"model"`
 	EmbeddingModel string       `json:"embedding_model,omitempty"`
@@ -40,7 +40,8 @@ type report struct {
 func run(output io.Writer) error {
 	path := flag.String("dataset", "", "Dataset JSON file; defaults to the bundled scenarios")
 	model := flag.String("model", "", "Ollama generation model used for ingestion")
-	embeddingModel := flag.String("embedding-model", "", "Ollama embedding model; adds vector search to memory")
+	search := flag.String("search", "", "Memory search: bm25, vector or hybrid (default bm25, hybrid with -embedding-model)")
+	embeddingModel := flag.String("embedding-model", "", "Ollama embedding model for vector or hybrid search")
 	queryPrefix := flag.String("query-prefix", "", "Prefix prepended to memory queries before embedding")
 	baseURL := flag.String("ollama-url", "http://localhost:11434", "Ollama base URL")
 	chunkSize := flag.Int("chunk-size", 300, "Maximum characters per chunk")
@@ -54,10 +55,13 @@ func run(output io.Writer) error {
 		return errors.New("-model is required")
 	}
 
+	config, err := newSearchConfig(*search, *embeddingModel, *baseURL, *queryPrefix)
+	if err != nil {
+		return err
+	}
+
 	data := defaultDataset
 	if *path != "" {
-		var err error
-
 		data, err = os.ReadFile(*path)
 		if err != nil {
 			return err
@@ -74,14 +78,6 @@ func run(output io.Writer) error {
 		return err
 	}
 
-	var embedder vector.Embedder
-	if *embeddingModel != "" {
-		embedder, err = embedding.New(*embeddingModel, embedding.WithBaseURL(*baseURL), embedding.WithQueryPrefix(*queryPrefix))
-		if err != nil {
-			return err
-		}
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 
@@ -92,7 +88,7 @@ func run(output io.Writer) error {
 			continue
 		}
 
-		evaluation, err := evaluateScenario(ctx, scenario, generator, embedder, *chunkSize, *windowSize)
+		evaluation, err := evaluateScenario(ctx, scenario, generator, config, *chunkSize, *windowSize)
 		if err != nil {
 			return fmt.Errorf("scenario %q: %w", scenario.ID, err)
 		}
@@ -109,22 +105,51 @@ func run(output io.Writer) error {
 		encoder.SetIndent("", "  ")
 
 		return encoder.Encode(report{
+			Search:        config.mode,
 			DatasetSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
 			Model:         *model, EmbeddingModel: *embeddingModel, QueryPrefix: *queryPrefix,
 			ChunkSize: *chunkSize, WindowSize: *windowSize, Total: sum(evaluations), Evaluations: evaluations,
 		})
 	}
 
-	search := "bm25"
+	description := config.mode
 	if *embeddingModel != "" {
-		search = "bm25 + " + *embeddingModel + " with RRF"
+		description += " (" + *embeddingModel + ")"
 	}
 
-	if _, err := fmt.Fprintf(output, "Model %s, memory search %s, chunks of up to %d characters, windows of up to %d\n", *model, search, *chunkSize, *windowSize); err != nil {
+	if _, err := fmt.Fprintf(output, "Model %s, memory search %s, chunks of up to %d characters, windows of up to %d\n", *model, description, *chunkSize, *windowSize); err != nil {
 		return err
 	}
 
 	return printEvaluations(output, evaluations)
+}
+
+func newSearchConfig(mode, model, baseURL, queryPrefix string) (searchConfig, error) {
+	if mode == "" && model != "" {
+		mode = "hybrid"
+	}
+
+	switch mode {
+	case "", "bm25":
+		if model != "" {
+			return searchConfig{}, errors.New("bm25 search does not use -embedding-model")
+		}
+
+		return searchConfig{mode: "bm25"}, nil
+	case "vector", "hybrid":
+		if model == "" {
+			return searchConfig{}, fmt.Errorf("%s search requires -embedding-model", mode)
+		}
+
+		embedder, err := embedding.New(model, embedding.WithBaseURL(baseURL), embedding.WithQueryPrefix(queryPrefix))
+		if err != nil {
+			return searchConfig{}, err
+		}
+
+		return searchConfig{mode: mode, embedder: embedder}, nil
+	default:
+		return searchConfig{}, fmt.Errorf("unknown search mode %q", mode)
+	}
 }
 
 func printEvaluations(output io.Writer, evaluations []evaluation) error {

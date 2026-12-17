@@ -15,11 +15,11 @@ Run it with an installed Ollama generation model, and optionally give memory vec
 
 ```sh
 go run ./eval/ingestion -model gemma4
-go run ./eval/ingestion -model gemma4 -embedding-model qwen3-embedding:0.6b \
+go run ./eval/ingestion -model gemma4 -search vector -embedding-model qwen3-embedding:0.6b \
   -query-prefix $'Instruct: Retrieve a saved memory that states the same fact.\nQuery: '
 ```
 
-Each scenario uses its own temporary SQLite database for documents and memory. Memory search is BM25, or BM25 and vectors merged with RRF when an embedding model is given. Deduplication depends on that search: BM25 can miss a restated fact that shares few words with the original.
+Each scenario uses its own temporary SQLite database for documents and memory. Search defaults to BM25 without an embedding model and hybrid (BM25 and vectors merged with RRF) with one. Use `-search vector` to evaluate deduplication with vectors alone.
 
 ## Dataset and options
 
@@ -47,10 +47,11 @@ Tests cover matching, scoring, and scenario runs with a scripted model, and need
 
 ## Baseline
 
-Recorded with `gemma4`, chunks of up to 300 characters, and windows of up to 12,000 characters. Earlier runs predate both the removal of exact matching shortcuts and the requirement that every quote in a record remain present. The earlier hybrid run used `qwen3-embedding:0.6b` with the query prefix above.
+Recorded with `gemma4`, chunks of up to 300 characters, and windows of up to 12,000 characters. Earlier runs predate both the removal of exact matching shortcuts and the requirement that every quote in a record remain present. Both vector and hybrid runs used `qwen3-embedding:0.6b` with the query prefix above. Only the vector-only run invalidated evidence before learning.
 
 | Memory search | Recall | Precision | Duplicates | Evidence | Outdated | Calls |
 |---------------|-------:|----------:|-----------:|---------:|---------:|------:|
+| Vector only (Qwen) | 0.962 | 1.000 | 1 | 1.000 | 0 | 30 |
 | BM25 | 0.962 | 1.000 | 1 | 1.000 | 0 | 31 |
 | Earlier BM25 | 0.962 | 1.000 | 2 | 1.000 | 1 | 31 |
 | Earlier BM25 + Qwen with RRF | 0.962 | 1.000 | 1 | 1.000 | 1 | 31 |

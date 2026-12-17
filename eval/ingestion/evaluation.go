@@ -24,6 +24,11 @@ import (
 	sqlitestore "github.com/vitaliipsl/crappy-memory/storage/sqlite"
 )
 
+type searchConfig struct {
+	mode     string
+	embedder vector.Embedder
+}
+
 type evaluation struct {
 	Scenario   string       `json:"scenario"`
 	Facts      int          `json:"facts"`
@@ -56,7 +61,7 @@ func (m *countingModel) Generate(ctx context.Context, system, prompt string, sch
 	return m.model.Generate(ctx, system, prompt, schema)
 }
 
-func evaluateScenario(ctx context.Context, scenario scenario, model ingestion.Model, embedder vector.Embedder, chunkSize, windowSize int) (evaluation, error) {
+func evaluateScenario(ctx context.Context, scenario scenario, model ingestion.Model, search searchConfig, chunkSize, windowSize int) (evaluation, error) {
 	directory, err := os.MkdirTemp("", "memory-ingestion-*")
 	if err != nil {
 		return evaluation{}, err
@@ -84,7 +89,7 @@ func evaluateScenario(ctx context.Context, scenario scenario, model ingestion.Mo
 		return evaluation{}, err
 	}
 
-	memories, err := openMemory(ctx, entryStore, embedder, onError)
+	memories, err := openMemory(ctx, entryStore, search, onError)
 	if err != nil {
 		return evaluation{}, err
 	}
@@ -140,19 +145,28 @@ func evaluateScenario(ctx context.Context, scenario scenario, model ingestion.Mo
 	return result, nil
 }
 
-func openMemory(ctx context.Context, store memory.Store, embedder vector.Embedder, onError func(context.Context, error)) (*memory.Memory, error) {
+func openMemory(ctx context.Context, store memory.Store, search searchConfig, onError func(context.Context, error)) (*memory.Memory, error) {
+	var semantic *vector.Index
+	if search.embedder != nil {
+		var err error
+
+		semantic, err = vector.New(ctx, memory.Items(ctx, store), inmemory.New(), search.embedder)
+		if err != nil {
+			return nil, err
+		}
+
+		if search.mode == "vector" {
+			return memory.New(store, memory.WithIndexer(semantic, onError), memory.WithRetriever(semantic)), nil
+		}
+	}
+
 	keywords, err := bm25.New(memory.Items(ctx, store))
 	if err != nil {
 		return nil, err
 	}
 
-	if embedder == nil {
+	if semantic == nil {
 		return memory.New(store, memory.WithIndexer(keywords, onError), memory.WithRetriever(keywords)), nil
-	}
-
-	semantic, err := vector.New(ctx, memory.Items(ctx, store), inmemory.New(), embedder)
-	if err != nil {
-		return nil, err
 	}
 
 	rrf, err := retrieval.NewRRF()

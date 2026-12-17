@@ -200,7 +200,7 @@ func TestIngestorIgnoresRepeatedEvidenceInDifferentQuoteOrder(t *testing.T) {
 	}
 }
 
-func TestIngestorMovesRewordedFactsToTheirNewQuotes(t *testing.T) {
+func TestIngestorRelearnsRewordedFactsAfterLosingTheirLastSupport(t *testing.T) {
 	t.Parallel()
 
 	memories := newFakeMemory(stored(t, "window", "Refunds are allowed within 90 days.", quoted("readme", "Refunds within 90 days.")...))
@@ -208,7 +208,7 @@ func TestIngestorMovesRewordedFactsToTheirNewQuotes(t *testing.T) {
 
 	model := newFakeModel(
 		`{"facts":[{"content":"Refunds are allowed for 90 days.","quotes":["Refunds are allowed for 90 days."]}]}`,
-		`{"duplicates":[{"fact":1,"memory":1}]}`,
+		`{"duplicates":[]}`,
 	)
 
 	chunks := []source.Chunk{{ID: "b", Content: "Refunds are allowed for 90 days."}}
@@ -217,17 +217,35 @@ func TestIngestorMovesRewordedFactsToTheirNewQuotes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	assertRemembered(t, memories, []remembered{})
-
-	want := []update{
-		{id: "window", version: 1, evidence: []ingestion.Evidence{
-			{DocumentID: "readme", Quotes: []string{"Refunds within 90 days."}},
-			{DocumentID: "readme", Quotes: []string{"Refunds are allowed for 90 days."}},
-		}},
-		{id: "window", version: 1, evidence: quoted("readme", "Refunds are allowed for 90 days.")},
+	if !slices.Equal(memories.deleted, []string{"window"}) || len(model.calls) != 1 {
+		t.Fatalf("deleted = %q, model calls = %d, want the old entry removed before deduplication", memories.deleted, len(model.calls))
 	}
-	if got := updated(t, memories); !reflect.DeepEqual(got, want) || len(memories.deleted) != 0 {
-		t.Fatalf("updates = %+v, deleted = %q, want %+v", got, memories.deleted, want)
+
+	assertRemembered(t, memories, []remembered{
+		{scope: "project", content: chunks[0].Content, evidence: quoted("readme", chunks[0].Content)},
+	})
+}
+
+func TestIngestorInvalidatesEvidenceEvenWhenExtractionFails(t *testing.T) {
+	t.Parallel()
+
+	memories := newFakeMemory(
+		stored(t, "old", "Refunds within 90 days.", quoted("readme", "Refunds within 90 days.")...),
+		stored(t, "kept", "Refunds require a receipt.", quoted("policy", "A receipt is required.")...),
+	)
+	failure := errors.New("model unavailable")
+	model := newFakeModel("")
+	model.replies[0].err = failure
+	chunks := []source.Chunk{{ID: "b", Content: "Refunds within 60 days."}}
+	document := source.Document{ID: "readme", Scope: "project", Version: 2}
+
+	err := newIngestor(t, memories, model).Ingest(t.Context(), document, chunks, chunks)
+	if !errors.Is(err, failure) {
+		t.Fatalf("Ingest() error = %v, want %v", err, failure)
+	}
+
+	if !slices.Equal(memories.deleted, []string{"old"}) || len(memories.entries) != 0 || len(memories.updates) != 0 {
+		t.Fatalf("deleted = %q, created = %d, updated = %d, want only the stale fact deleted", memories.deleted, len(memories.entries), len(memories.updates))
 	}
 }
 
@@ -418,7 +436,7 @@ func TestIngestorStopsAtTheFirstFailure(t *testing.T) {
 	}
 }
 
-func TestIngestorStopsWhenEvidenceCannotBeSettled(t *testing.T) {
+func TestIngestorSkipsLearningWhenInvalidationFails(t *testing.T) {
 	t.Parallel()
 
 	failure := errors.New("unavailable")
@@ -451,8 +469,11 @@ func TestIngestorStopsWhenEvidenceCannotBeSettled(t *testing.T) {
 			memories := newFakeMemory()
 			test.configure(memories)
 
-			if err := newIngestor(t, memories, newFakeModel()).Ingest(t.Context(), document, chunks, nil); err == nil || !strings.Contains(err.Error(), test.wantError) {
-				t.Fatalf("Ingest() error = %v, want %q", err, test.wantError)
+			model := newFakeModel(`{"facts":[]}`)
+
+			err := newIngestor(t, memories, model).Ingest(t.Context(), document, chunks, chunks)
+			if err == nil || !strings.Contains(err.Error(), test.wantError) || len(model.calls) != 0 {
+				t.Fatalf("Ingest() error = %v, calls = %d, want %q and no model calls", err, len(model.calls), test.wantError)
 			}
 		})
 	}
@@ -681,9 +702,11 @@ func (m *fakeMemory) Search(_ context.Context, text string, options ...retrieval
 		return nil, m.searchErr
 	}
 
-	results := make([]memory.SearchResult, len(m.similar[text]))
-	for position, id := range m.similar[text] {
-		results[position] = memory.SearchResult{Entry: m.stored[id], Score: 1}
+	var results []memory.SearchResult
+	for _, id := range m.similar[text] {
+		if entry, found := m.stored[id]; found {
+			results = append(results, memory.SearchResult{Entry: entry, Score: 1})
+		}
 	}
 
 	return results, nil
